@@ -5,6 +5,7 @@ import uuid
 import os
 import json
 import subprocess
+import secrets
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 
@@ -28,6 +29,9 @@ class UserResponse(BaseModel):
     created_at: str
     expires_at: str | None = None
 
+class RegisterRequest(BaseModel):
+    token: str
+
 def get_db():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -35,6 +39,20 @@ def get_db():
 
 def init_db():
     conn = get_db()
+
+    # Проверяем существующие колонки
+    cursor = conn.execute("PRAGMA table_info(users)")
+    columns = [row["name"] for row in cursor.fetchall()]
+
+    # Добавляем колонки если их нет (без UNIQUE)
+    if "token" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN token TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_token ON users(token)")
+
+    if "is_active" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN is_active INTEGER DEFAULT 0")
+
+    # Создаём таблицу если её нет
     conn.execute("""
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,7 +60,9 @@ def init_db():
             uuid TEXT UNIQUE NOT NULL,
             config TEXT NOT NULL,
             created_at TEXT NOT NULL,
-            expires_at TEXT
+            expires_at TEXT,
+            token TEXT,
+            is_active INTEGER DEFAULT 0
         )
     """)
     conn.commit()
@@ -210,3 +230,285 @@ def extend_user(user_id: int, days: int, x_api_key: str = Header(...)):
     conn.close()
 
     return {"message": f"Доступ продлён до {new_expires}"}
+
+# ==================== НОВЫЕ ЭНДПОИНТЫ ====================
+
+@app.post("/admin/generate-link")
+def generate_link(name: str, days: int = 30, x_api_key: str = Header(...)):
+    """Генерация пригласительной ссылки для нового пользователя"""
+    if x_api_key != ADMIN_API_KEY:
+        raise HTTPException(status_code=403, detail="Неверный API-ключ")
+
+    token = secrets.token_urlsafe(16)
+    user_uuid = str(uuid.uuid4())
+    config = generate_user_config(user_uuid)
+    created_at = datetime.now().isoformat()
+    expires_at = (datetime.now() + timedelta(days=days)).isoformat()
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO users (name, uuid, config, created_at, expires_at, token, is_active) VALUES (?, ?, ?, ?, ?, ?, 0)",
+        (name, user_uuid, config, created_at, expires_at, token)
+    )
+    conn.commit()
+    user_id = cursor.lastrowid
+    conn.close()
+
+    link = f"https://t.me/vpn4friends1_bot?start={token}"
+
+    return {
+        "user_id": user_id,
+        "name": name,
+        "token": token,
+        "link": link,
+        "expires_days": days
+    }
+
+@app.post("/register")
+def register_user(request: RegisterRequest):
+    """Регистрация пользователя по токену из ссылки"""
+    token = request.token
+
+    conn = get_db()
+    user = conn.execute(
+        "SELECT id, name, uuid, expires_at, is_active FROM users WHERE token = ?",
+        (token,)
+    ).fetchone()
+
+    if not user:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Неверный или устаревший токен")
+
+    if user["is_active"] == 1:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Пользователь уже активирован")
+
+    conn.execute(
+        "UPDATE users SET is_active = 1 WHERE id = ?",
+        (user["id"],)
+    )
+    conn.commit()
+
+    try:
+        add_client_to_xray(user["uuid"])
+        reload_xray()
+    except Exception as e:
+        conn.close()
+        raise HTTPException(status_code=500, detail=f"Ошибка добавления в Xray: {str(e)}")
+
+    conn.close()
+
+    return {
+        "user_id": user["id"],
+        "name": user["name"],
+        "config": generate_user_config(user["uuid"]),
+        "expires_at": user["expires_at"],
+        "message": "✅ Пользователь активирован! Конфиг готов к использованию."
+    }
+
+@app.get("/check-token/{token}")
+def check_token(token: str):
+    """Проверка валидности токена перед регистрацией"""
+    conn = get_db()
+    user = conn.execute(
+        "SELECT id, name, expires_at, is_active FROM users WHERE token = ?",
+        (token,)
+    ).fetchone()
+    conn.close()
+
+    if not user:
+        raise HTTPException(status_code=404, detail="Токен не найден")
+
+    if user["is_active"] == 1:
+        raise HTTPException(status_code=400, detail="Токен уже использован")
+
+    return {
+        "valid": True,
+        "name": user["name"],
+        "expires_at": user["expires_at"]
+    }
+
+# ==================== API ДЛЯ МОБИЛЬНОГО ПРИЛОЖЕНИЯ ====================
+
+@app.post("/app/register")
+async def app_register(name: str, token: str):
+    """
+    Регистрация пользователя через мобильное приложение.
+    Пользователь вводит токен из пригласительной ссылки.
+    """
+    conn = get_db()
+    user = conn.execute(
+        "SELECT id, name, uuid, expires_at, is_active FROM users WHERE token = ?", 
+        (token,)
+    ).fetchone()
+    
+    if not user:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Неверный или устаревший токен")
+    
+    if user["is_active"] == 1:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Пользователь уже активирован")
+    
+    conn.execute(
+        "UPDATE users SET is_active = 1 WHERE id = ?", 
+        (user["id"],)
+    )
+    conn.commit()
+    
+    try:
+        add_client_to_xray(user["uuid"])
+        reload_xray()
+    except Exception as e:
+        conn.close()
+        raise HTTPException(status_code=500, detail=f"Ошибка добавления в Xray: {str(e)}")
+    
+    conn.close()
+    
+    return {
+        "user_id": user["id"],
+        "name": user["name"],
+        "config": generate_user_config(user["uuid"]),
+        "expires_at": user["expires_at"],
+        "status": "active",
+        "message": "✅ Пользователь активирован!"
+    }
+
+@app.get("/app/status/{user_id}")
+async def app_status(user_id: int):
+    """
+    Проверка статуса подписки пользователя.
+    Возвращает: active, expired, days_left, expires_at
+    """
+    conn = get_db()
+    user = conn.execute(
+        "SELECT name, expires_at, is_active FROM users WHERE id = ?", 
+        (user_id,)
+    ).fetchone()
+    conn.close()
+    
+    if not user:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+    
+    if user["is_active"] == 0:
+        return {
+            "user_id": user_id,
+            "name": user["name"],
+            "status": "inactive",
+            "message": "Пользователь не активирован"
+        }
+    
+    expires_at = user["expires_at"]
+    now = datetime.now()
+    
+    if expires_at is None:
+        return {
+            "user_id": user_id,
+            "name": user["name"],
+            "status": "permanent",
+            "expires_at": None,
+            "days_left": None,
+            "message": "Бессрочный доступ"
+        }
+    
+    try:
+        dt = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+        if dt > now:
+            days_left = (dt - now).days
+            return {
+                "user_id": user_id,
+                "name": user["name"],
+                "status": "active",
+                "expires_at": expires_at,
+                "days_left": days_left,
+                "message": f"Доступ активен. Осталось {days_left} дней"
+            }
+        else:
+            return {
+                "user_id": user_id,
+                "name": user["name"],
+                "status": "expired",
+                "expires_at": expires_at,
+                "days_left": 0,
+                "message": "Доступ истёк. Продлите подписку."
+            }
+    except:
+        return {
+            "user_id": user_id,
+            "name": user["name"],
+            "status": "error",
+            "message": "Ошибка проверки срока"
+        }
+
+@app.get("/app/config/{user_id}")
+async def app_config(user_id: int):
+    """
+    Получение VLESS-конфига для приложения.
+    """
+    conn = get_db()
+    user = conn.execute(
+        "SELECT config, expires_at, is_active FROM users WHERE id = ?", 
+        (user_id,)
+    ).fetchone()
+    conn.close()
+    
+    if not user:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+    
+    if user["is_active"] == 0:
+        raise HTTPException(status_code=403, detail="Пользователь не активирован")
+    
+    if user["expires_at"] is not None:
+        try:
+            expires_at = datetime.fromisoformat(user["expires_at"].replace("Z", "+00:00"))
+            if datetime.now() > expires_at:
+                raise HTTPException(status_code=403, detail="Доступ истёк")
+        except:
+            pass
+    
+    return {
+        "config": user["config"],
+        "message": "Конфиг получен"
+    }
+
+@app.post("/app/extend/{user_id}")
+async def app_extend(user_id: int, days: int = 30):
+    """
+    Продление подписки (будет использоваться после оплаты).
+    """
+    conn = get_db()
+    user = conn.execute(
+        "SELECT expires_at FROM users WHERE id = ?", 
+        (user_id,)
+    ).fetchone()
+    
+    if not user:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+    
+    now = datetime.now()
+    if user["expires_at"] is None:
+        new_expires = (now + timedelta(days=days)).isoformat()
+    else:
+        try:
+            current_expires = datetime.fromisoformat(user["expires_at"].replace("Z", "+00:00"))
+            if current_expires > now:
+                new_expires = (current_expires + timedelta(days=days)).isoformat()
+            else:
+                new_expires = (now + timedelta(days=days)).isoformat()
+        except:
+            new_expires = (now + timedelta(days=days)).isoformat()
+    
+    conn.execute(
+        "UPDATE users SET expires_at = ? WHERE id = ?", 
+        (new_expires, user_id)
+    )
+    conn.commit()
+    conn.close()
+    
+    return {
+        "user_id": user_id,
+        "expires_at": new_expires,
+        "message": f"Подписка продлена на {days} дней"
+    }
