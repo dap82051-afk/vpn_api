@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import FastAPI, HTTPException, Header, Request
 from pydantic import BaseModel
 import sqlite3
 import uuid
@@ -6,6 +6,8 @@ import os
 import json
 import subprocess
 import secrets
+import requests
+import base64
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 
@@ -16,6 +18,11 @@ app = FastAPI(title="VPN API", description="Управление VPN-клиен�
 ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "vpn_super_secret_key_12345")
 DB_PATH = os.getenv("DB_PATH", "/root/vpn_api/vpn.db")
 XRAY_CONFIG_PATH = "/usr/local/etc/xray/config.json"
+
+# === НАСТРОЙКИ ЮKASSA ===
+SHOP_ID = "1390170"
+SECRET_KEY = "test_drQaaHmruhlqncTGX3v93XPP8vWY9pcMejEPaqTra7I"
+YOOKASSA_API_URL = "https://api.yookassa.ru/v3/payments"
 
 class UserCreate(BaseModel):
     name: str
@@ -31,6 +38,17 @@ class UserResponse(BaseModel):
 
 class RegisterRequest(BaseModel):
     token: str
+
+class PaymentCreate(BaseModel):
+    user_id: int
+    amount: float = 100.00
+    days: int = 30
+    description: str = "VPN подписка"
+
+class PaymentResponse(BaseModel):
+    payment_id: str
+    confirmation_url: str
+    status: str
 
 def get_db():
     conn = sqlite3.connect(DB_PATH)
@@ -98,6 +116,84 @@ def reload_xray():
         subprocess.run(["systemctl", "restart", "xray"], check=True, capture_output=True)
     except subprocess.CalledProcessError as e:
         raise Exception(f"Ошибка перезапуска Xray: {e.stderr.decode()}")
+
+def get_yookassa_auth_header():
+    """Возвращает заголовок для аутентификации в ЮKassa"""
+    auth_str = f"{SHOP_ID}:{SECRET_KEY}"
+    auth_bytes = auth_str.encode('ascii')
+    base64_bytes = base64.b64encode(auth_bytes)
+    base64_auth = base64_bytes.decode('ascii')
+    return f"Basic {base64_auth}"
+
+def create_yookassa_payment(amount: float, description: str, user_id: int, days: int):
+    """Создаёт платёж в ЮKassa"""
+    idempotence_key = str(uuid.uuid4())
+    
+    payload = {
+        "amount": {
+            "value": str(amount),
+            "currency": "RUB"
+        },
+        "payment_method_data": {
+            "type": "bank_card"
+        },
+        "confirmation": {
+            "type": "redirect",
+            "return_url": f"https://vpn4friends.duckdns.org/payment/success?user_id={user_id}&days={days}"
+        },
+        "description": description,
+        "metadata": {
+            "user_id": str(user_id),
+            "days": str(days)
+        }
+    }
+    
+    headers = {
+        "Authorization": get_yookassa_auth_header(),
+        "Idempotence-Key": idempotence_key,
+        "Content-Type": "application/json"
+    }
+    
+    response = requests.post(YOOKASSA_API_URL, headers=headers, json=payload)
+    
+    if response.status_code != 200:
+        raise Exception(f"Ошибка создания платежа: {response.text}")
+    
+    return response.json()
+
+def extend_user_subscription(user_id: int, days: int):
+    """Продлевает подписку пользователя"""
+    conn = get_db()
+    user = conn.execute(
+        "SELECT expires_at FROM users WHERE id = ?",
+        (user_id,)
+    ).fetchone()
+    
+    if not user:
+        conn.close()
+        return {"error": "Пользователь не найден"}
+    
+    now = datetime.now()
+    if user["expires_at"] is None:
+        new_expires = (now + timedelta(days=days)).isoformat()
+    else:
+        try:
+            current_expires = datetime.fromisoformat(user["expires_at"].replace("Z", "+00:00"))
+            if current_expires > now:
+                new_expires = (current_expires + timedelta(days=days)).isoformat()
+            else:
+                new_expires = (now + timedelta(days=days)).isoformat()
+        except:
+            new_expires = (now + timedelta(days=days)).isoformat()
+    
+    conn.execute(
+        "UPDATE users SET expires_at = ? WHERE id = ?",
+        (new_expires, user_id)
+    )
+    conn.commit()
+    conn.close()
+    
+    return {"user_id": user_id, "expires_at": new_expires, "days": days}
 
 @app.get("/")
 def read_root():
@@ -339,33 +435,33 @@ async def app_register(name: str, token: str):
     """
     conn = get_db()
     user = conn.execute(
-        "SELECT id, name, uuid, expires_at, is_active FROM users WHERE token = ?", 
+        "SELECT id, name, uuid, expires_at, is_active FROM users WHERE token = ?",
         (token,)
     ).fetchone()
-    
+
     if not user:
         conn.close()
         raise HTTPException(status_code=404, detail="Неверный или устаревший токен")
-    
+
     if user["is_active"] == 1:
         conn.close()
         raise HTTPException(status_code=400, detail="Пользователь уже активирован")
-    
+
     conn.execute(
-        "UPDATE users SET is_active = 1 WHERE id = ?", 
+        "UPDATE users SET is_active = 1 WHERE id = ?",
         (user["id"],)
     )
     conn.commit()
-    
+
     try:
         add_client_to_xray(user["uuid"])
         reload_xray()
     except Exception as e:
         conn.close()
         raise HTTPException(status_code=500, detail=f"Ошибка добавления в Xray: {str(e)}")
-    
+
     conn.close()
-    
+
     return {
         "user_id": user["id"],
         "name": user["name"],
@@ -383,14 +479,14 @@ async def app_status(user_id: int):
     """
     conn = get_db()
     user = conn.execute(
-        "SELECT name, expires_at, is_active FROM users WHERE id = ?", 
+        "SELECT name, expires_at, is_active FROM users WHERE id = ?",
         (user_id,)
     ).fetchone()
     conn.close()
-    
+
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
-    
+
     if user["is_active"] == 0:
         return {
             "user_id": user_id,
@@ -398,10 +494,10 @@ async def app_status(user_id: int):
             "status": "inactive",
             "message": "Пользователь не активирован"
         }
-    
+
     expires_at = user["expires_at"]
     now = datetime.now()
-    
+
     if expires_at is None:
         return {
             "user_id": user_id,
@@ -411,7 +507,7 @@ async def app_status(user_id: int):
             "days_left": None,
             "message": "Бессрочный доступ"
         }
-    
+
     try:
         dt = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
         if dt > now:
@@ -448,17 +544,17 @@ async def app_config(user_id: int):
     """
     conn = get_db()
     user = conn.execute(
-        "SELECT config, expires_at, is_active FROM users WHERE id = ?", 
+        "SELECT config, expires_at, is_active FROM users WHERE id = ?",
         (user_id,)
     ).fetchone()
     conn.close()
-    
+
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
-    
+
     if user["is_active"] == 0:
         raise HTTPException(status_code=403, detail="Пользователь не активирован")
-    
+
     if user["expires_at"] is not None:
         try:
             expires_at = datetime.fromisoformat(user["expires_at"].replace("Z", "+00:00"))
@@ -466,7 +562,7 @@ async def app_config(user_id: int):
                 raise HTTPException(status_code=403, detail="Доступ истёк")
         except:
             pass
-    
+
     return {
         "config": user["config"],
         "message": "Конфиг получен"
@@ -477,38 +573,66 @@ async def app_extend(user_id: int, days: int = 30):
     """
     Продление подписки (будет использоваться после оплаты).
     """
-    conn = get_db()
-    user = conn.execute(
-        "SELECT expires_at FROM users WHERE id = ?", 
-        (user_id,)
-    ).fetchone()
-    
-    if not user:
-        conn.close()
-        raise HTTPException(status_code=404, detail="Пользователь не найден")
-    
-    now = datetime.now()
-    if user["expires_at"] is None:
-        new_expires = (now + timedelta(days=days)).isoformat()
-    else:
-        try:
-            current_expires = datetime.fromisoformat(user["expires_at"].replace("Z", "+00:00"))
-            if current_expires > now:
-                new_expires = (current_expires + timedelta(days=days)).isoformat()
+    result = extend_user_subscription(user_id, days)
+    if "error" in result:
+        raise HTTPException(status_code=404, detail=result["error"])
+    return result
+
+# ==================== ПЛАТЕЖИ (ЮKASSA) ====================
+
+@app.post("/api/payment/create", response_model=PaymentResponse)
+async def create_payment(payment: PaymentCreate):
+    """Создание платежа для пользователя"""
+    try:
+        result = create_yookassa_payment(
+            amount=payment.amount,
+            description=payment.description,
+            user_id=payment.user_id,
+            days=payment.days
+        )
+        
+        return {
+            "payment_id": result["id"],
+            "confirmation_url": result["confirmation"]["confirmation_url"],
+            "status": result["status"]
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/payment/webhook")
+async def payment_webhook(request: Request):
+    """Обработка уведомлений от ЮKassa"""
+    try:
+        body = await request.json()
+        print(f"Webhook received: {json.dumps(body, indent=2)}")
+        
+        # Проверяем событие
+        event = body.get("event")
+        if event == "payment.succeeded":
+            payment_data = body.get("object", {})
+            payment_id = payment_data.get("id")
+            metadata = payment_data.get("metadata", {})
+            user_id = metadata.get("user_id")
+            days = int(metadata.get("days", 30))
+            
+            if user_id:
+                # Продлеваем подписку
+                result = extend_user_subscription(int(user_id), days)
+                print(f"✅ Платёж {payment_id} успешен! Продлена подписка для user {user_id} на {days} дней")
             else:
-                new_expires = (now + timedelta(days=days)).isoformat()
-        except:
-            new_expires = (now + timedelta(days=days)).isoformat()
-    
-    conn.execute(
-        "UPDATE users SET expires_at = ? WHERE id = ?", 
-        (new_expires, user_id)
-    )
-    conn.commit()
-    conn.close()
-    
+                print(f"⚠️ Не найден user_id в метаданных")
+        
+        return {"status": "ok"}
+    except Exception as e:
+        print(f"❌ Ошибка обработки webhook: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/payment/success")
+async def payment_success(user_id: int, days: int = 30):
+    """Страница успешной оплаты (return_url)"""
     return {
+        "message": "✅ Оплата прошла успешно!",
         "user_id": user_id,
-        "expires_at": new_expires,
-        "message": f"Подписка продлена на {days} дней"
+        "days": days,
+        "status": "Подписка продлена"
     }
