@@ -9,6 +9,7 @@ import subprocess
 import secrets
 import requests
 import base64
+import httpx
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from jose import JWTError, jwt
@@ -34,7 +35,13 @@ SHOP_ID = "1390170"
 SECRET_KEY_YK = "test_drQaaHmruhlqncTGX3v93XPP8vWY9pcMejEPaqTra7I"
 YOOKASSA_API_URL = "https://api.yookassa.ru/v3/payments"
 
-# === PWD CONTEXT ДЛЯ ХЕШИРОВАНИЯ (sha256_crypt - стабильно работает) ===
+# === НАСТРОЙКИ GOOGLE OAUTH ===
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
+GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET")
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v1/userinfo"
+
+# === PWD CONTEXT ===
 pwd_context = CryptContext(schemes=["sha256_crypt"], deprecated="auto")
 
 # === OAUTH2 СХЕМА ===
@@ -85,6 +92,10 @@ class TokenResponse(BaseModel):
 class RefreshRequest(BaseModel):
     refresh_token: str
 
+class GoogleAuthRequest(BaseModel):
+    code: str
+    redirect_uri: str
+
 # === ФУНКЦИИ БД ===
 def get_db():
     conn = sqlite3.connect(DB_PATH)
@@ -113,6 +124,10 @@ def init_db():
     if "full_name" not in columns:
         conn.execute("ALTER TABLE users ADD COLUMN full_name TEXT")
 
+    if "google_id" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN google_id TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_google_id ON users(google_id)")
+
     conn.execute("""
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -125,7 +140,8 @@ def init_db():
             is_active INTEGER DEFAULT 0,
             email TEXT,
             hashed_password TEXT,
-            full_name TEXT
+            full_name TEXT,
+            google_id TEXT
         )
     """)
     conn.commit()
@@ -158,32 +174,27 @@ def decode_token(token: str) -> dict | None:
     except JWTError:
         return None
 
-# === ЗАВИСИМОСТЬ ДЛЯ ПОЛУЧЕНИЯ ТЕКУЩЕГО ПОЛЬЗОВАТЕЛЯ ===
+# === ЗАВИСИМОСТЬ ===
 async def get_current_user(token: str = Depends(oauth2_scheme)):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-
     payload = decode_token(token)
     if payload is None:
         raise credentials_exception
-
     user_id = payload.get("sub")
     if user_id is None:
         raise credentials_exception
-
     conn = get_db()
     user = conn.execute(
         "SELECT id, email, full_name FROM users WHERE id = ?",
         (int(user_id),)
     ).fetchone()
     conn.close()
-
     if user is None:
         raise credentials_exception
-
     return user
 
 # === ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ===
@@ -271,18 +282,15 @@ def extend_user_subscription(user_id: int, days: int):
 
 @app.post("/auth/register", response_model=UserAuthResponse)
 def auth_register(user_data: UserAuthCreate):
-    """Регистрация нового пользователя"""
     conn = get_db()
     cursor = conn.cursor()
     existing = cursor.execute("SELECT id FROM users WHERE email = ?", (user_data.email,)).fetchone()
     if existing:
         conn.close()
         raise HTTPException(status_code=400, detail="Email already registered")
-    
     hashed_password = get_password_hash(user_data.password)
     user_uuid = str(uuid.uuid4())
     config = generate_user_config(user_uuid)
-    
     cursor.execute(
         """INSERT INTO users (name, uuid, config, email, hashed_password, full_name, created_at, is_active)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -291,8 +299,6 @@ def auth_register(user_data: UserAuthCreate):
     conn.commit()
     user_id = cursor.lastrowid
     conn.close()
-    
-    # Добавляем в Xray
     try:
         add_client_to_xray(user_uuid)
         reload_xray()
@@ -302,12 +308,10 @@ def auth_register(user_data: UserAuthCreate):
         conn.commit()
         conn.close()
         raise HTTPException(status_code=500, detail=f"Ошибка добавления в Xray: {str(e)}")
-    
     return {"id": user_id, "email": user_data.email, "full_name": user_data.full_name}
 
 @app.post("/auth/login", response_model=TokenResponse)
 def auth_login(form_data: OAuth2PasswordRequestForm = Depends()):
-    """Аутентификация пользователя. Возвращает Access и Refresh токены."""
     conn = get_db()
     user = conn.execute(
         "SELECT id, email, hashed_password, full_name FROM users WHERE email = ?",
@@ -326,7 +330,6 @@ def auth_login(form_data: OAuth2PasswordRequestForm = Depends()):
 
 @app.post("/auth/refresh", response_model=TokenResponse)
 def auth_refresh(request: RefreshRequest):
-    """Обновление Access-токена с помощью Refresh-токена"""
     payload = decode_token(request.refresh_token)
     if payload is None:
         raise HTTPException(status_code=401, detail="Invalid refresh token")
@@ -340,6 +343,181 @@ def auth_refresh(request: RefreshRequest):
         raise HTTPException(status_code=401, detail="User not found")
     new_access_token = create_access_token(data={"sub": str(user["id"])})
     return {"access_token": new_access_token, "refresh_token": request.refresh_token, "token_type": "bearer"}
+
+# ==================== GOOGLE OAUTH ====================
+
+@app.post("/auth/google", response_model=TokenResponse)
+async def auth_google(request: GoogleAuthRequest):
+    """Вход через Google (для мобильного приложения)"""
+    async with httpx.AsyncClient() as client:
+        token_response = await client.post(
+            GOOGLE_TOKEN_URL,
+            data={
+                "code": request.code,
+                "client_id": GOOGLE_CLIENT_ID,
+                "client_secret": GOOGLE_CLIENT_SECRET,
+                "redirect_uri": request.redirect_uri,
+                "grant_type": "authorization_code"
+            }
+        )
+        if token_response.status_code != 200:
+            raise HTTPException(status_code=400, detail=f"Ошибка обмена кода: {token_response.text}")
+        token_data = token_response.json()
+        access_token = token_data.get("access_token")
+        if not access_token:
+            raise HTTPException(status_code=400, detail="Не получен access_token")
+    
+    async with httpx.AsyncClient() as client:
+        userinfo_response = await client.get(
+            GOOGLE_USERINFO_URL,
+            headers={"Authorization": f"Bearer {access_token}"}
+        )
+        if userinfo_response.status_code != 200:
+            raise HTTPException(status_code=400, detail=f"Ошибка получения данных: {userinfo_response.text}")
+        userinfo = userinfo_response.json()
+        email = userinfo.get("email")
+        name = userinfo.get("name", email.split("@")[0])
+        google_id = userinfo.get("id")
+        if not email:
+            raise HTTPException(status_code=400, detail="Не получен email пользователя")
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    user = cursor.execute(
+        "SELECT id, email, full_name FROM users WHERE google_id = ?",
+        (google_id,)
+    ).fetchone()
+    if not user:
+        user = cursor.execute(
+            "SELECT id, email, full_name FROM users WHERE email = ?",
+            (email,)
+        ).fetchone()
+    if not user:
+        user_uuid = str(uuid.uuid4())
+        config = generate_user_config(user_uuid)
+        created_at = datetime.now().isoformat()
+        cursor.execute(
+            """INSERT INTO users (name, uuid, config, email, full_name, google_id, created_at, is_active)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (name, user_uuid, config, email, name, google_id, created_at, 1)
+        )
+        conn.commit()
+        user_id = cursor.lastrowid
+        try:
+            add_client_to_xray(user_uuid)
+            reload_xray()
+        except Exception as e:
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            conn.commit()
+            conn.close()
+            raise HTTPException(status_code=500, detail=f"Ошибка добавления в Xray: {str(e)}")
+        user = {"id": user_id, "email": email, "full_name": name}
+    else:
+        if user["google_id"] is None or user["google_id"] != google_id:
+            cursor.execute(
+                "UPDATE users SET google_id = ? WHERE id = ?",
+                (google_id, user["id"])
+            )
+            conn.commit()
+    conn.close()
+    
+    access_token_jwt = create_access_token(data={"sub": str(user["id"])})
+    refresh_token_jwt = create_refresh_token(data={"sub": str(user["id"])})
+    return {
+        "access_token": access_token_jwt,
+        "refresh_token": refresh_token_jwt,
+        "token_type": "bearer"
+    }
+
+@app.get("/auth/google/callback")
+async def google_callback(code: str):
+    """Обработка callback от Google (для теста через браузер)"""
+    async with httpx.AsyncClient() as client:
+        token_response = await client.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "code": code,
+                "client_id": GOOGLE_CLIENT_ID,
+                "client_secret": GOOGLE_CLIENT_SECRET,
+                "redirect_uri": "https://vpn4friends.duckdns.org:8443/auth/google/callback",
+                "grant_type": "authorization_code"
+            }
+        )
+        if token_response.status_code != 200:
+            return {"error": "Ошибка обмена кода", "details": token_response.text}
+        token_data = token_response.json()
+        access_token = token_data.get("access_token")
+        if not access_token:
+            return {"error": "Не получен access_token"}
+    
+    async with httpx.AsyncClient() as client:
+        userinfo_response = await client.get(
+            "https://www.googleapis.com/oauth2/v1/userinfo",
+            headers={"Authorization": f"Bearer {access_token}"}
+        )
+        if userinfo_response.status_code != 200:
+            return {"error": "Ошибка получения данных", "details": userinfo_response.text}
+        userinfo = userinfo_response.json()
+        email = userinfo.get("email")
+        name = userinfo.get("name", email.split("@")[0])
+        google_id = userinfo.get("id")
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    user = cursor.execute(
+        "SELECT id, email, full_name FROM users WHERE google_id = ?",
+        (google_id,)
+    ).fetchone()
+    if not user:
+        user = cursor.execute(
+            "SELECT id, email, full_name FROM users WHERE email = ?",
+            (email,)
+        ).fetchone()
+    if not user:
+        user_uuid = str(uuid.uuid4())
+        config = generate_user_config(user_uuid)
+        created_at = datetime.now().isoformat()
+        cursor.execute(
+            """INSERT INTO users (name, uuid, config, email, full_name, google_id, created_at, is_active)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (name, user_uuid, config, email, name, google_id, created_at, 1)
+        )
+        conn.commit()
+        user_id = cursor.lastrowid
+        try:
+            add_client_to_xray(user_uuid)
+            reload_xray()
+        except Exception as e:
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            conn.commit()
+            conn.close()
+            return {"error": f"Ошибка добавления в Xray: {str(e)}"}
+        user = {"id": user_id, "email": email, "full_name": name}
+    else:
+        if user["google_id"] is None or user["google_id"] != google_id:
+            cursor.execute(
+                "UPDATE users SET google_id = ? WHERE id = ?",
+                (google_id, user["id"])
+            )
+            conn.commit()
+    conn.close()
+    
+    access_token_jwt = create_access_token(data={"sub": str(user["id"])})
+    refresh_token_jwt = create_refresh_token(data={"sub": str(user["id"])})
+    
+    return f"""
+    <html>
+        <body>
+            <h1>✅ Вход через Google выполнен!</h1>
+            <p>Email: {email}</p>
+            <p>Имя: {name}</p>
+            <p>Ваши токены:</p>
+            <pre>Access Token: {access_token_jwt}</pre>
+            <pre>Refresh Token: {refresh_token_jwt}</pre>
+            <p>Вы можете закрыть это окно.</p>
+        </body>
+    </html>
+    """
 
 # ==================== ОСТАЛЬНЫЕ ЭНДПОИНТЫ ====================
 
@@ -532,7 +710,7 @@ def check_token(token: str):
         raise HTTPException(status_code=400, detail="Токен уже использован")
     return {"valid": True, "name": user["name"], "expires_at": user["expires_at"]}
 
-# ==================== API ДЛЯ МОБИЛЬНОГО ПРИЛОЖЕНИЯ (ЗАЩИЩЁННЫЕ) ====================
+# ==================== API ДЛЯ МОБИЛЬНОГО ПРИЛОЖЕНИЯ ====================
 
 @app.post("/app/register")
 async def app_register(name: str, token: str):
@@ -567,7 +745,6 @@ async def app_register(name: str, token: str):
 
 @app.get("/app/status/{user_id}")
 async def app_status(user_id: int, current_user: dict = Depends(get_current_user)):
-    """Проверка статуса подписки (только для авторизованных)"""
     if int(user_id) != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
     conn = get_db()
@@ -596,7 +773,6 @@ async def app_status(user_id: int, current_user: dict = Depends(get_current_user
 
 @app.get("/app/config/{user_id}")
 async def app_config(user_id: int, current_user: dict = Depends(get_current_user)):
-    """Получение VLESS-конфига (только для авторизованных)"""
     if int(user_id) != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
     conn = get_db()
@@ -620,7 +796,6 @@ async def app_config(user_id: int, current_user: dict = Depends(get_current_user
 
 @app.post("/app/extend/{user_id}")
 async def app_extend(user_id: int, days: int = 30, current_user: dict = Depends(get_current_user)):
-    """Продление подписки (только для авторизованных)"""
     if int(user_id) != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
     result = extend_user_subscription(user_id, days)
@@ -628,9 +803,10 @@ async def app_extend(user_id: int, days: int = 30, current_user: dict = Depends(
         raise HTTPException(status_code=404, detail=result["error"])
     return result
 
+# ==================== ПЛАТЕЖИ ====================
+
 @app.post("/api/payment/create", response_model=PaymentResponse)
 async def create_payment(payment: PaymentCreate, current_user: dict = Depends(get_current_user)):
-    """Создание платежа (только для авторизованных)"""
     if int(payment.user_id) != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
     try:
