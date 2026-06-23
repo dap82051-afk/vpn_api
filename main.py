@@ -1,6 +1,7 @@
 from fastapi import FastAPI, HTTPException, Header, Request, Depends, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, Field, EmailStr, ConfigDict, field_validator, model_validator
+from typing import Annotated, Optional
 import sqlite3
 import uuid
 import os
@@ -21,6 +22,10 @@ from rate_limiter import limiter, rate_limit_exceeded_handler
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.errors import RateLimitExceeded
 from logging_config import logger
+
+# === ИМПОРТЫ ДЛЯ СБРОСА ПАРОЛЯ ===
+from reset_utils import generate_reset_token, get_reset_token_expires, is_token_valid
+from email_utils import send_email
 
 load_dotenv()
 
@@ -83,58 +88,108 @@ pwd_context = CryptContext(schemes=["sha256_crypt"], deprecated="auto")
 # === OAUTH2 СХЕМА ===
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 
-# === МОДЕЛИ ===
+# ==================== МОДЕЛИ (УЛУЧШЕННЫЕ) ====================
+
 class UserCreate(BaseModel):
-    name: str
-    expires_in: int = None
+    """Создание пользователя админом"""
+    name: Annotated[str, Field(min_length=2, max_length=100, description="Имя пользователя")]
+    expires_in: Optional[int] = Field(None, ge=1, le=365, description="Срок подписки в днях (от 1 до 365)")
+
+    model_config = ConfigDict(str_strip_whitespace=True)
 
 class UserResponse(BaseModel):
+    """Ответ с данными пользователя"""
     id: int
     name: str
     uuid: str
     config: str
     created_at: str
-    expires_at: str | None = None
+    expires_at: Optional[str] = None
+
+    model_config = ConfigDict(from_attributes=True)
 
 class RegisterRequest(BaseModel):
-    token: str
+    """Запрос на регистрацию по токену"""
+    token: Annotated[str, Field(min_length=10, description="Токен приглашения")]
+
+    model_config = ConfigDict(str_strip_whitespace=True)
 
 class PaymentCreate(BaseModel):
-    user_id: int
-    amount: float = 100.00
-    days: int = 30
-    description: str = "VPN подписка"
+    """Создание платежа"""
+    user_id: int = Field(gt=0, description="ID пользователя")
+    amount: float = Field(100.00, gt=0, le=100000, description="Сумма платежа")
+    days: int = Field(30, ge=1, le=365, description="Количество дней подписки")
+    description: str = Field("VPN подписка", min_length=3, max_length=200, description="Описание платежа")
+
+    model_config = ConfigDict(str_strip_whitespace=True)
 
 class PaymentResponse(BaseModel):
+    """Ответ при создании платежа"""
     payment_id: str
     confirmation_url: str
     status: str
 
 class UserAuthCreate(BaseModel):
-    email: EmailStr
-    password: str
-    full_name: str
+    """Регистрация по email/паролю"""
+    email: EmailStr = Field(description="Email пользователя")
+    password: Annotated[str, Field(min_length=8, max_length=100, description="Пароль (минимум 8 символов)")]
+    full_name: Annotated[str, Field(min_length=2, max_length=100, description="Полное имя")]
+
+    @field_validator('password')
+    @classmethod
+    def validate_password(cls, v: str) -> str:
+        """Проверка сложности пароля"""
+        if not any(c.isdigit() for c in v):
+            raise ValueError('Пароль должен содержать хотя бы одну цифру')
+        if not any(c.isupper() for c in v):
+            raise ValueError('Пароль должен содержать хотя бы одну заглавную букву')
+        return v
+
+    model_config = ConfigDict(str_strip_whitespace=True)
 
 class UserAuthResponse(BaseModel):
+    """Ответ при регистрации"""
     id: int
     email: EmailStr
     full_name: str
 
+    model_config = ConfigDict(from_attributes=True)
+
 class TokenResponse(BaseModel):
+    """Ответ с JWT-токенами"""
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
 
 class RefreshRequest(BaseModel):
+    """Запрос на обновление токена"""
     refresh_token: str
 
 class GoogleAuthRequest(BaseModel):
-    code: str
-    redirect_uri: str
+    """Запрос на вход через Google"""
+    code: str = Field(description="Код авторизации от Google")
+    redirect_uri: str = Field(description="Redirect URI, зарегистрированный в Google Cloud")
 
 class VKAuthRequest(BaseModel):
-    code: str
+    """Запрос на вход через VK"""
+    code: str = Field(description="Код авторизации от VK")
     redirect_uri: str = "https://vpn4friends.duckdns.org:8443/auth/vk/callback"
+
+class ResetPasswordRequest(BaseModel):
+    """Запрос на сброс пароля"""
+    token: str = Field(description="Токен сброса пароля")
+    new_password: Annotated[str, Field(min_length=8, max_length=100, description="Новый пароль")]
+
+    @field_validator('new_password')
+    @classmethod
+    def validate_password(cls, v: str) -> str:
+        if not any(c.isdigit() for c in v):
+            raise ValueError('Пароль должен содержать хотя бы одну цифру')
+        if not any(c.isupper() for c in v):
+            raise ValueError('Пароль должен содержать хотя бы одну заглавную букву')
+        return v
+
+    model_config = ConfigDict(str_strip_whitespace=True)
 
 # === ФУНКЦИИ БД ===
 def get_db():
@@ -172,6 +227,13 @@ def init_db():
         conn.execute("ALTER TABLE users ADD COLUMN vk_id TEXT")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_vk_id ON users(vk_id)")
 
+    if "reset_token" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN reset_token TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_reset_token ON users(reset_token)")
+
+    if "reset_token_expires" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN reset_token_expires TEXT")
+
     conn.execute("""
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -186,7 +248,9 @@ def init_db():
             hashed_password TEXT,
             full_name TEXT,
             google_id TEXT,
-            vk_id TEXT
+            vk_id TEXT,
+            reset_token TEXT,
+            reset_token_expires TEXT
         )
     """)
     conn.commit()
@@ -779,6 +843,109 @@ async def vk_callback(request: Request, code: str):
             <pre>Access Token: {access_token_jwt}</pre>
             <pre>Refresh Token: {refresh_token_jwt}</pre>
             <p>Вы можете закрыть это окно.</p>
+        </body>
+    </html>
+    """
+
+# ==================== СБРОС ПАРОЛЯ ====================
+
+@app.post("/auth/request-reset")
+@limiter.limit("3/minute")
+async def request_reset(request: Request, email: str):
+    """Запрос на сброс пароля. Отправляет ссылку на почту."""
+    
+    conn = get_db()
+    user = conn.execute(
+        "SELECT id, email FROM users WHERE email = ?",
+        (email,)
+    ).fetchone()
+    conn.close()
+    
+    if not user:
+        logger.info(f"Запрос сброса для несуществующего email: {email}")
+        return {"message": "Если этот email зарегистрирован, мы отправили ссылку для сброса пароля"}
+    
+    token = generate_reset_token()
+    expires = get_reset_token_expires()
+    
+    conn = get_db()
+    conn.execute(
+        "UPDATE users SET reset_token = ?, reset_token_expires = ? WHERE id = ?",
+        (token, expires, user["id"])
+    )
+    conn.commit()
+    conn.close()
+    
+    reset_link = f"https://vpn4friends.duckdns.org:8443/reset-password?token={token}"
+    
+    subject = "🔐 Сброс пароля для VPN Service"
+    body = f"""
+Здравствуйте!
+
+Вы запросили сброс пароля для вашего аккаунта в VPN Service.
+
+Перейдите по ссылке, чтобы установить новый пароль:
+{reset_link}
+
+Ссылка действительна в течение 1 часа.
+
+Если вы не запрашивали сброс пароля, просто проигнорируйте это письмо.
+
+С уважением,
+VPN Service
+"""
+    
+    send_email(email, subject, body)
+    logger.info(f"Ссылка для сброса пароля отправлена на {email}")
+    
+    return {"message": "Если этот email зарегистрирован, мы отправили ссылку для сброса пароля"}
+
+@app.post("/auth/reset-password")
+@limiter.limit("3/minute")
+async def reset_password(request: Request, reset_data: ResetPasswordRequest):
+    """Сброс пароля по токену"""
+    
+    conn = get_db()
+    user = conn.execute(
+        "SELECT id, reset_token, reset_token_expires FROM users WHERE reset_token = ?",
+        (reset_data.token,)
+    ).fetchone()
+    
+    if not user:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Неверный или устаревший токен")
+    
+    if not is_token_valid(user["reset_token_expires"]):
+        conn.close()
+        raise HTTPException(status_code=400, detail="Токен истёк. Запросите сброс заново.")
+    
+    hashed_password = get_password_hash(reset_data.new_password)
+    
+    conn.execute(
+        "UPDATE users SET hashed_password = ?, reset_token = NULL, reset_token_expires = NULL WHERE id = ?",
+        (hashed_password, user["id"])
+    )
+    conn.commit()
+    conn.close()
+    
+    logger.info(f"Пароль успешно сброшен для пользователя {user['id']}")
+    
+    return {"message": "Пароль успешно изменён. Теперь вы можете войти с новым паролем."}
+
+@app.get("/reset-password")
+async def reset_password_page(token: str):
+    """Страница для сброса пароля (для теста через браузер)"""
+    return f"""
+    <html>
+        <head><title>Сброс пароля</title></head>
+        <body>
+            <h1>Сброс пароля</h1>
+            <p>Токен: {token}</p>
+            <form action="/auth/reset-password" method="post">
+                <input type="hidden" name="token" value="{token}">
+                <label>Новый пароль: <input type="password" name="new_password"></label>
+                <button type="submit">Сбросить пароль</button>
+            </form>
         </body>
     </html>
     """

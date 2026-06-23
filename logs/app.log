@@ -1,2 +1,24 @@
 2026-06-23 11:05:18 - root - INFO - → GET / from 78.17.106.190
 2026-06-23 11:05:18 - root - INFO - ← GET / → 200 (0.002s)
+2026-06-23 11:18:20 - root - INFO - → GET / from 66.132.186.166
+2026-06-23 11:18:20 - root - INFO - ← GET / → 200 (0.005s)
+2026-06-23 11:18:21 - root - INFO - → PRI /* from 66.132.186.166
+2026-06-23 11:18:21 - root - INFO - ← PRI /* → 404 (0.001s)
+2026-06-23 11:18:21 - root - INFO - → GET /favicon.ico from 66.132.186.166
+2026-06-23 11:18:21 - root - INFO - ← GET /favicon.ico → 404 (0.001s)
+2026-06-23 11:18:36 - root - INFO - → GET /version from 66.132.186.166
+2026-06-23 11:18:36 - root - INFO - ← GET /version → 404 (0.001s)
+2026-06-23 11:24:10 - root - INFO - → POST /auth/request-reset from 78.17.106.190
+2026-06-23 11:24:11 - root - INFO - Ссылка для сброса пароля отправлена на dap82051@gmail.com
+2026-06-23 11:24:11 - root - INFO - ← POST /auth/request-reset → 200 (0.248s)
+2026-06-23 11:24:13 - root - INFO - → POST /auth/login from 78.17.106.190
+2026-06-23 11:24:13 - root - WARNING - Неудачная попытка входа для dap82051@gmail.com с IP 78.17.106.190
+2026-06-23 11:24:13 - root - INFO - ← POST /auth/login → 401 (0.550s)
+2026-06-23 11:24:39 - root - INFO - → POST /auth/request-reset from 78.17.106.190
+2026-06-23 11:24:39 - root - INFO - Ссылка для сброса пароля отправлена на dap82051@gmail.com
+2026-06-23 11:24:39 - root - INFO - ← POST /auth/request-reset → 200 (0.248s)
+2026-06-23 11:26:14 - root - INFO - → POST /auth/request-reset from 78.17.106.190
+2026-06-23 11:26:14 - root - INFO - Ссылка для сброса пароля отправлена на dap82051@gmail.com
+2026-06-23 11:26:14 - root - INFO - ← POST /auth/request-reset → 200 (0.258s)
+2026-06-23 11:48:59 - root - INFO - → POST /auth/register from 78.17.106.190
+2026-06-23 11:48:59 - root - INFO - ← POST /auth/register → 422 (0.006s)

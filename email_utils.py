@@ -9,9 +9,7 @@ FROM_EMAIL = os.getenv("UNISENDER_FROM_EMAIL", "dap82051@gmail.com")
 FROM_NAME = "VPN 4 Friends"
 
 def send_email(to_email: str, subject: str, body: str):
-    """
-    Отправка email через Unisender API
-    """
+    """Отправка email через Unisender API"""
     if not UNISENDER_API_KEY:
         print("❌ UNISENDER_API_KEY не настроен")
         return False
@@ -46,37 +44,3 @@ def send_email(to_email: str, subject: str, body: str):
     except Exception as e:
         print(f"❌ Исключение: {e}")
         return False
-
-def send_subscription_warning(email: str, name: str, days_left: int, expires_at: str):
-    """
-    Отправка предупреждения об истечении подписки
-    """
-    if not email:
-        print(f"❌ Нет email для пользователя {name}")
-        return False
-    
-    if days_left == 0:
-        subject = "⚠️ Ваша VPN-подписка истекла!"
-        body = f"""Здравствуйте, {name or 'Пользователь'}!
-
-Ваша VPN-подписка истекла ({expires_at}).
-
-Чтобы продолжить пользоваться VPN, продлите подписку в приложении.
-
-С уважением,
-VPN Service
-"""
-    else:
-        days_text = "сегодня" if days_left == 0 else f"через {days_left} дня"
-        subject = f"⚠️ Ваша VPN-подписка истекает {days_text}!"
-        body = f"""Здравствуйте, {name or 'Пользователь'}!
-
-Ваша VPN-подписка истекает {days_text} ({expires_at}).
-
-Чтобы продолжить пользоваться VPN, продлите подписку в приложении.
-
-С уважением,
-VPN Service
-"""
-    
-    return send_email(email, subject, body)
