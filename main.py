@@ -23,9 +23,12 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.errors import RateLimitExceeded
 from logging_config import logger
 
-# === ИМПОРТЫ ДЛЯ СБРОСА ПАРОЛЯ ===
-from reset_utils import generate_reset_token, get_reset_token_expires, is_token_valid
-from email_utils import send_email
+# === ИМПОРТЫ РОУТЕРОВ ===
+from routers.auth import router as auth_router
+
+# === ИМПОРТЫ ИЗ UTILS ===
+from utils.db import get_db
+from utils.xray import generate_user_config, add_client_to_xray, reload_xray, remove_client_from_xray
 
 load_dotenv()
 
@@ -42,16 +45,17 @@ async def log_requests(request: Request, call_next):
     start_time = time.time()
     client_ip = request.client.host if request.client else "unknown"
     logger.info(f"→ {request.method} {request.url.path} from {client_ip}")
-    
     try:
         response = await call_next(request)
     except Exception as e:
         logger.error(f"❌ Ошибка при обработке запроса: {e}", exc_info=True)
         raise
-    
     duration = time.time() - start_time
     logger.info(f"← {request.method} {request.url.path} → {response.status_code} ({duration:.3f}s)")
     return response
+
+# === ПОДКЛЮЧАЕМ РОУТЕРЫ ===
+app.include_router(auth_router)
 
 # === НАСТРОЙКИ ===
 ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "vpn_super_secret_key_12345")
@@ -88,17 +92,15 @@ pwd_context = CryptContext(schemes=["sha256_crypt"], deprecated="auto")
 # === OAUTH2 СХЕМА ===
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 
-# ==================== МОДЕЛИ (УЛУЧШЕННЫЕ) ====================
+# ==================== МОДЕЛИ ====================
 
 class UserCreate(BaseModel):
-    """Создание пользователя админом"""
-    name: Annotated[str, Field(min_length=2, max_length=100, description="Имя пользователя")]
-    expires_in: Optional[int] = Field(None, ge=1, le=365, description="Срок подписки в днях (от 1 до 365)")
+    name: Annotated[str, Field(min_length=2, max_length=100)]
+    expires_in: Optional[int] = Field(None, ge=1, le=365)
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
 class UserResponse(BaseModel):
-    """Ответ с данными пользователя"""
     id: int
     name: str
     uuid: str
@@ -109,94 +111,32 @@ class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 class RegisterRequest(BaseModel):
-    """Запрос на регистрацию по токену"""
-    token: Annotated[str, Field(min_length=10, description="Токен приглашения")]
+    token: Annotated[str, Field(min_length=10)]
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
 class PaymentCreate(BaseModel):
-    """Создание платежа"""
-    user_id: int = Field(gt=0, description="ID пользователя")
-    amount: float = Field(100.00, gt=0, le=100000, description="Сумма платежа")
-    days: int = Field(30, ge=1, le=365, description="Количество дней подписки")
-    description: str = Field("VPN подписка", min_length=3, max_length=200, description="Описание платежа")
+    user_id: int = Field(gt=0)
+    amount: float = Field(100.00, gt=0, le=100000)
+    days: int = Field(30, ge=1, le=365)
+    description: str = Field("VPN подписка", min_length=3, max_length=200)
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
 class PaymentResponse(BaseModel):
-    """Ответ при создании платежа"""
     payment_id: str
     confirmation_url: str
     status: str
 
-class UserAuthCreate(BaseModel):
-    """Регистрация по email/паролю"""
-    email: EmailStr = Field(description="Email пользователя")
-    password: Annotated[str, Field(min_length=8, max_length=100, description="Пароль (минимум 8 символов)")]
-    full_name: Annotated[str, Field(min_length=2, max_length=100, description="Полное имя")]
-
-    @field_validator('password')
-    @classmethod
-    def validate_password(cls, v: str) -> str:
-        """Проверка сложности пароля"""
-        if not any(c.isdigit() for c in v):
-            raise ValueError('Пароль должен содержать хотя бы одну цифру')
-        if not any(c.isupper() for c in v):
-            raise ValueError('Пароль должен содержать хотя бы одну заглавную букву')
-        return v
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-class UserAuthResponse(BaseModel):
-    """Ответ при регистрации"""
-    id: int
-    email: EmailStr
-    full_name: str
-
-    model_config = ConfigDict(from_attributes=True)
-
 class TokenResponse(BaseModel):
-    """Ответ с JWT-токенами"""
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
 
 class RefreshRequest(BaseModel):
-    """Запрос на обновление токена"""
     refresh_token: str
 
-class GoogleAuthRequest(BaseModel):
-    """Запрос на вход через Google"""
-    code: str = Field(description="Код авторизации от Google")
-    redirect_uri: str = Field(description="Redirect URI, зарегистрированный в Google Cloud")
-
-class VKAuthRequest(BaseModel):
-    """Запрос на вход через VK"""
-    code: str = Field(description="Код авторизации от VK")
-    redirect_uri: str = "https://vpn4friends.duckdns.org:8443/auth/vk/callback"
-
-class ResetPasswordRequest(BaseModel):
-    """Запрос на сброс пароля"""
-    token: str = Field(description="Токен сброса пароля")
-    new_password: Annotated[str, Field(min_length=8, max_length=100, description="Новый пароль")]
-
-    @field_validator('new_password')
-    @classmethod
-    def validate_password(cls, v: str) -> str:
-        if not any(c.isdigit() for c in v):
-            raise ValueError('Пароль должен содержать хотя бы одну цифру')
-        if not any(c.isupper() for c in v):
-            raise ValueError('Пароль должен содержать хотя бы одну заглавную букву')
-        return v
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
 # === ФУНКЦИИ БД ===
-def get_db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
-
 def init_db():
     conn = get_db()
     cursor = conn.execute("PRAGMA table_info(users)")
@@ -297,45 +237,13 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
     if user_id is None:
         raise credentials_exception
     conn = get_db()
-    user = conn.execute(
-        "SELECT id, email, full_name FROM users WHERE id = ?",
-        (int(user_id),)
-    ).fetchone()
+    user = conn.execute("SELECT id, email, full_name FROM users WHERE id = ?", (int(user_id),)).fetchone()
     conn.close()
     if user is None:
         raise credentials_exception
     return user
 
 # === ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ===
-def generate_user_config(user_uuid: str) -> str:
-    return f"vless://{user_uuid}@vpn4friends.duckdns.org:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=uPgu3CJVJkpEZAHE_642cuJQvLOjgLYi49SFvqTvrWU&type=tcp&headerType=none#MyVPN"
-
-def add_client_to_xray(uuid: str):
-    try:
-        with open(XRAY_CONFIG_PATH, "r") as f:
-            config = json.load(f)
-        added = False
-        for inbound in config.get("inbounds", []):
-            if inbound.get("protocol") == "vless":
-                clients = inbound.get("settings", {}).get("clients", [])
-                if not any(c.get("id") == uuid for c in clients):
-                    clients.append({"id": uuid, "flow": "xtls-rprx-vision"})
-                    inbound["settings"]["clients"] = clients
-                    added = True
-                    break
-        if not added:
-            raise Exception("Не найден inbound с протоколом vless")
-        with open(XRAY_CONFIG_PATH, "w") as f:
-            json.dump(config, f, indent=2)
-    except Exception as e:
-        raise Exception(f"Ошибка добавления клиента в Xray: {str(e)}")
-
-def reload_xray():
-    try:
-        subprocess.run(["systemctl", "restart", "xray"], check=True, capture_output=True)
-    except subprocess.CalledProcessError as e:
-        raise Exception(f"Ошибка перезапуска Xray: {e.stderr.decode()}")
-
 def get_yookassa_auth_header():
     auth_str = f"{SHOP_ID}:{SECRET_KEY_YK}"
     auth_bytes = auth_str.encode('ascii')
@@ -386,569 +294,6 @@ def extend_user_subscription(user_id: int, days: int):
     conn.commit()
     conn.close()
     return {"user_id": user_id, "expires_at": new_expires, "days": days}
-
-# ==================== ЭНДПОИНТЫ АВТОРИЗАЦИИ ====================
-
-@app.post("/auth/register", response_model=UserAuthResponse)
-@limiter.limit("5/minute")
-def auth_register(request: Request, user_data: UserAuthCreate):
-    conn = get_db()
-    cursor = conn.cursor()
-    existing = cursor.execute("SELECT id FROM users WHERE email = ?", (user_data.email,)).fetchone()
-    if existing:
-        conn.close()
-        raise HTTPException(status_code=400, detail="Email already registered")
-    hashed_password = get_password_hash(user_data.password)
-    user_uuid = str(uuid.uuid4())
-    config = generate_user_config(user_uuid)
-    cursor.execute(
-        """INSERT INTO users (name, uuid, config, email, hashed_password, full_name, created_at, is_active)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (user_data.full_name, user_uuid, config, user_data.email, hashed_password, user_data.full_name, datetime.now().isoformat(), 1)
-    )
-    conn.commit()
-    user_id = cursor.lastrowid
-    conn.close()
-    try:
-        add_client_to_xray(user_uuid)
-        reload_xray()
-    except Exception as e:
-        conn = get_db()
-        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
-        conn.commit()
-        conn.close()
-        raise HTTPException(status_code=500, detail=f"Ошибка добавления в Xray: {str(e)}")
-    return {"id": user_id, "email": user_data.email, "full_name": user_data.full_name}
-
-@app.post("/auth/login", response_model=TokenResponse)
-@limiter.limit("3/minute")
-def auth_login(request: Request, form_data: OAuth2PasswordRequestForm = Depends()):
-    try:
-        conn = get_db()
-        user = conn.execute(
-            "SELECT id, email, hashed_password, full_name FROM users WHERE email = ?",
-            (form_data.username,)
-        ).fetchone()
-        conn.close()
-        
-        if not user or not verify_password(form_data.password, user["hashed_password"]):
-            logger.warning(f"Неудачная попытка входа для {form_data.username} с IP {request.client.host}")
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Incorrect email or password",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        
-        access_token = create_access_token(data={"sub": str(user["id"])})
-        refresh_token = create_refresh_token(data={"sub": str(user["id"])})
-        
-        logger.info(f"✅ Успешный вход: {user['email']} (ID: {user['id']})")
-        
-        return {"access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Ошибка в /auth/login: {e}", exc_info=True)
-        raise
-
-@app.post("/auth/refresh", response_model=TokenResponse)
-def auth_refresh(request: Request, refresh_request: RefreshRequest):
-    payload = decode_token(refresh_request.refresh_token)
-    if payload is None:
-        raise HTTPException(status_code=401, detail="Invalid refresh token")
-    user_id = payload.get("sub")
-    if user_id is None:
-        raise HTTPException(status_code=401, detail="Invalid refresh token")
-    conn = get_db()
-    user = conn.execute("SELECT id FROM users WHERE id = ?", (int(user_id),)).fetchone()
-    conn.close()
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
-    new_access_token = create_access_token(data={"sub": str(user["id"])})
-    return {"access_token": new_access_token, "refresh_token": refresh_request.refresh_token, "token_type": "bearer"}
-
-# ==================== GOOGLE OAUTH ====================
-
-@app.post("/auth/google", response_model=TokenResponse)
-@limiter.limit("5/minute")
-async def auth_google(request: Request, google_request: GoogleAuthRequest):
-    async with httpx.AsyncClient() as client:
-        token_response = await client.post(
-            GOOGLE_TOKEN_URL,
-            data={
-                "code": google_request.code,
-                "client_id": GOOGLE_CLIENT_ID,
-                "client_secret": GOOGLE_CLIENT_SECRET,
-                "redirect_uri": google_request.redirect_uri,
-                "grant_type": "authorization_code"
-            }
-        )
-        if token_response.status_code != 200:
-            raise HTTPException(status_code=400, detail=f"Ошибка обмена кода: {token_response.text}")
-        token_data = token_response.json()
-        access_token = token_data.get("access_token")
-        if not access_token:
-            raise HTTPException(status_code=400, detail="Не получен access_token")
-    
-    async with httpx.AsyncClient() as client:
-        userinfo_response = await client.get(
-            GOOGLE_USERINFO_URL,
-            headers={"Authorization": f"Bearer {access_token}"}
-        )
-        if userinfo_response.status_code != 200:
-            raise HTTPException(status_code=400, detail=f"Ошибка получения данных: {userinfo_response.text}")
-        userinfo = userinfo_response.json()
-        email = userinfo.get("email")
-        name = userinfo.get("name", email.split("@")[0])
-        google_id = userinfo.get("id")
-        if not email:
-            raise HTTPException(status_code=400, detail="Не получен email пользователя")
-    
-    conn = get_db()
-    cursor = conn.cursor()
-    user = cursor.execute(
-        "SELECT id, email, full_name FROM users WHERE google_id = ?",
-        (google_id,)
-    ).fetchone()
-    if not user:
-        user = cursor.execute(
-            "SELECT id, email, full_name FROM users WHERE email = ?",
-            (email,)
-        ).fetchone()
-    if not user:
-        user_uuid = str(uuid.uuid4())
-        config = generate_user_config(user_uuid)
-        created_at = datetime.now().isoformat()
-        cursor.execute(
-            """INSERT INTO users (name, uuid, config, email, full_name, google_id, created_at, is_active)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (name, user_uuid, config, email, name, google_id, created_at, 1)
-        )
-        conn.commit()
-        user_id = cursor.lastrowid
-        try:
-            add_client_to_xray(user_uuid)
-            reload_xray()
-        except Exception as e:
-            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
-            conn.commit()
-            conn.close()
-            raise HTTPException(status_code=500, detail=f"Ошибка добавления в Xray: {str(e)}")
-        user = {"id": user_id, "email": email, "full_name": name}
-    else:
-        if user["google_id"] is None or user["google_id"] != google_id:
-            cursor.execute(
-                "UPDATE users SET google_id = ? WHERE id = ?",
-                (google_id, user["id"])
-            )
-            conn.commit()
-    conn.close()
-    
-    access_token_jwt = create_access_token(data={"sub": str(user["id"])})
-    refresh_token_jwt = create_refresh_token(data={"sub": str(user["id"])})
-    return {
-        "access_token": access_token_jwt,
-        "refresh_token": refresh_token_jwt,
-        "token_type": "bearer"
-    }
-
-@app.get("/auth/google/callback")
-async def google_callback(request: Request, code: str):
-    async with httpx.AsyncClient() as client:
-        token_response = await client.post(
-            "https://oauth2.googleapis.com/token",
-            data={
-                "code": code,
-                "client_id": GOOGLE_CLIENT_ID,
-                "client_secret": GOOGLE_CLIENT_SECRET,
-                "redirect_uri": "https://vpn4friends.duckdns.org:8443/auth/google/callback",
-                "grant_type": "authorization_code"
-            }
-        )
-        if token_response.status_code != 200:
-            return {"error": "Ошибка обмена кода", "details": token_response.text}
-        token_data = token_response.json()
-        access_token = token_data.get("access_token")
-        if not access_token:
-            return {"error": "Не получен access_token"}
-    
-    async with httpx.AsyncClient() as client:
-        userinfo_response = await client.get(
-            "https://www.googleapis.com/oauth2/v1/userinfo",
-            headers={"Authorization": f"Bearer {access_token}"}
-        )
-        if userinfo_response.status_code != 200:
-            return {"error": "Ошибка получения данных", "details": userinfo_response.text}
-        userinfo = userinfo_response.json()
-        email = userinfo.get("email")
-        name = userinfo.get("name", email.split("@")[0])
-        google_id = userinfo.get("id")
-    
-    conn = get_db()
-    cursor = conn.cursor()
-    user = cursor.execute(
-        "SELECT id, email, full_name FROM users WHERE google_id = ?",
-        (google_id,)
-    ).fetchone()
-    if not user:
-        user = cursor.execute(
-            "SELECT id, email, full_name FROM users WHERE email = ?",
-            (email,)
-        ).fetchone()
-    if not user:
-        user_uuid = str(uuid.uuid4())
-        config = generate_user_config(user_uuid)
-        created_at = datetime.now().isoformat()
-        cursor.execute(
-            """INSERT INTO users (name, uuid, config, email, full_name, google_id, created_at, is_active)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (name, user_uuid, config, email, name, google_id, created_at, 1)
-        )
-        conn.commit()
-        user_id = cursor.lastrowid
-        try:
-            add_client_to_xray(user_uuid)
-            reload_xray()
-        except Exception as e:
-            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
-            conn.commit()
-            conn.close()
-            return {"error": f"Ошибка добавления в Xray: {str(e)}"}
-        user = {"id": user_id, "email": email, "full_name": name}
-    else:
-        if user["google_id"] is None or user["google_id"] != google_id:
-            cursor.execute(
-                "UPDATE users SET google_id = ? WHERE id = ?",
-                (google_id, user["id"])
-            )
-            conn.commit()
-    conn.close()
-    
-    access_token_jwt = create_access_token(data={"sub": str(user["id"])})
-    refresh_token_jwt = create_refresh_token(data={"sub": str(user["id"])})
-    
-    return f"""
-    <html>
-        <body>
-            <h1>✅ Вход через Google выполнен!</h1>
-            <p>Email: {email}</p>
-            <p>Имя: {name}</p>
-            <p>Ваши токены:</p>
-            <pre>Access Token: {access_token_jwt}</pre>
-            <pre>Refresh Token: {refresh_token_jwt}</pre>
-            <p>Вы можете закрыть это окно.</p>
-        </body>
-    </html>
-    """
-
-# ==================== VK OAUTH ====================
-
-@app.post("/auth/vk", response_model=TokenResponse)
-@limiter.limit("5/minute")
-async def auth_vk(request: Request, vk_request: VKAuthRequest):
-    async with httpx.AsyncClient() as client:
-        token_response = await client.get(
-            VK_TOKEN_URL,
-            params={
-                "client_id": VK_CLIENT_ID,
-                "client_secret": VK_CLIENT_SECRET,
-                "code": vk_request.code,
-                "redirect_uri": vk_request.redirect_uri
-            }
-        )
-        if token_response.status_code != 200:
-            raise HTTPException(status_code=400, detail=f"Ошибка обмена кода: {token_response.text}")
-        token_data = token_response.json()
-        access_token = token_data.get("access_token")
-        user_id = token_data.get("user_id")
-        email = token_data.get("email")
-        if not access_token or not user_id:
-            raise HTTPException(status_code=400, detail="Не получены access_token или user_id")
-    
-    async with httpx.AsyncClient() as client:
-        userinfo_response = await client.get(
-            VK_USERINFO_URL,
-            params={
-                "user_ids": user_id,
-                "fields": "first_name,last_name",
-                "access_token": access_token,
-                "v": VK_API_VERSION
-            }
-        )
-        if userinfo_response.status_code != 200:
-            raise HTTPException(status_code=400, detail=f"Ошибка получения данных: {userinfo_response.text}")
-        userinfo = userinfo_response.json()
-        if "response" not in userinfo or not userinfo["response"]:
-            raise HTTPException(status_code=400, detail="Не получены данные пользователя")
-        user_data = userinfo["response"][0]
-        first_name = user_data.get("first_name", "")
-        last_name = user_data.get("last_name", "")
-        full_name = f"{first_name} {last_name}".strip() or f"VK_{user_id}"
-    
-    conn = get_db()
-    cursor = conn.cursor()
-    
-    user = cursor.execute(
-        "SELECT id, email, full_name FROM users WHERE vk_id = ?",
-        (str(user_id),)
-    ).fetchone()
-    
-    if not user and email:
-        user = cursor.execute(
-            "SELECT id, email, full_name FROM users WHERE email = ?",
-            (email,)
-        ).fetchone()
-    
-    if not user:
-        user_uuid = str(uuid.uuid4())
-        config = generate_user_config(user_uuid)
-        created_at = datetime.now().isoformat()
-        
-        cursor.execute(
-            """INSERT INTO users (name, uuid, config, email, full_name, vk_id, created_at, is_active)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (full_name, user_uuid, config, email or f"vk_{user_id}@vk.com", full_name, str(user_id), created_at, 1)
-        )
-        conn.commit()
-        user_id_db = cursor.lastrowid
-        
-        try:
-            add_client_to_xray(user_uuid)
-            reload_xray()
-        except Exception as e:
-            conn.execute("DELETE FROM users WHERE id = ?", (user_id_db,))
-            conn.commit()
-            conn.close()
-            raise HTTPException(status_code=500, detail=f"Ошибка добавления в Xray: {str(e)}")
-        
-        user = {"id": user_id_db, "email": email or f"vk_{user_id}@vk.com", "full_name": full_name}
-    else:
-        if not user["vk_id"] or user["vk_id"] != str(user_id):
-            cursor.execute(
-                "UPDATE users SET vk_id = ? WHERE id = ?",
-                (str(user_id), user["id"])
-            )
-            conn.commit()
-    
-    conn.close()
-    
-    access_token_jwt = create_access_token(data={"sub": str(user["id"])})
-    refresh_token_jwt = create_refresh_token(data={"sub": str(user["id"])})
-    
-    return {
-        "access_token": access_token_jwt,
-        "refresh_token": refresh_token_jwt,
-        "token_type": "bearer"
-    }
-
-@app.get("/auth/vk/callback")
-async def vk_callback(request: Request, code: str):
-    async with httpx.AsyncClient() as client:
-        token_response = await client.get(
-            VK_TOKEN_URL,
-            params={
-                "client_id": VK_CLIENT_ID,
-                "client_secret": VK_CLIENT_SECRET,
-                "code": code,
-                "redirect_uri": "https://vpn4friends.duckdns.org:8443/auth/vk/callback"
-            }
-        )
-        if token_response.status_code != 200:
-            return {"error": "Ошибка обмена кода", "details": token_response.text}
-        token_data = token_response.json()
-        access_token = token_data.get("access_token")
-        user_id = token_data.get("user_id")
-        email = token_data.get("email")
-        if not access_token or not user_id:
-            return {"error": "Не получены access_token или user_id"}
-    
-    async with httpx.AsyncClient() as client:
-        userinfo_response = await client.get(
-            VK_USERINFO_URL,
-            params={
-                "user_ids": user_id,
-                "fields": "first_name,last_name",
-                "access_token": access_token,
-                "v": VK_API_VERSION
-            }
-        )
-        if userinfo_response.status_code != 200:
-            return {"error": "Ошибка получения данных", "details": userinfo_response.text}
-        userinfo = userinfo_response.json()
-        if "response" not in userinfo or not userinfo["response"]:
-            return {"error": "Не получены данные пользователя"}
-        user_data = userinfo["response"][0]
-        first_name = user_data.get("first_name", "")
-        last_name = user_data.get("last_name", "")
-        full_name = f"{first_name} {last_name}".strip() or f"VK_{user_id}"
-    
-    conn = get_db()
-    cursor = conn.cursor()
-    
-    user = cursor.execute(
-        "SELECT id, email, full_name FROM users WHERE vk_id = ?",
-        (str(user_id),)
-    ).fetchone()
-    
-    if not user and email:
-        user = cursor.execute(
-            "SELECT id, email, full_name FROM users WHERE email = ?",
-            (email,)
-        ).fetchone()
-    
-    if not user:
-        user_uuid = str(uuid.uuid4())
-        config = generate_user_config(user_uuid)
-        created_at = datetime.now().isoformat()
-        
-        cursor.execute(
-            """INSERT INTO users (name, uuid, config, email, full_name, vk_id, created_at, is_active)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (full_name, user_uuid, config, email or f"vk_{user_id}@vk.com", full_name, str(user_id), created_at, 1)
-        )
-        conn.commit()
-        user_id_db = cursor.lastrowid
-        
-        try:
-            add_client_to_xray(user_uuid)
-            reload_xray()
-        except Exception as e:
-            conn.execute("DELETE FROM users WHERE id = ?", (user_id_db,))
-            conn.commit()
-            conn.close()
-            return {"error": f"Ошибка добавления в Xray: {str(e)}"}
-        
-        user = {"id": user_id_db, "email": email or f"vk_{user_id}@vk.com", "full_name": full_name}
-    else:
-        if not user["vk_id"] or user["vk_id"] != str(user_id):
-            cursor.execute(
-                "UPDATE users SET vk_id = ? WHERE id = ?",
-                (str(user_id), user["id"])
-            )
-            conn.commit()
-    
-    conn.close()
-    
-    access_token_jwt = create_access_token(data={"sub": str(user["id"])})
-    refresh_token_jwt = create_refresh_token(data={"sub": str(user["id"])})
-    
-    return f"""
-    <html>
-        <body>
-            <h1>✅ Вход через VK выполнен!</h1>
-            <p>VK ID: {user_id}</p>
-            <p>Имя: {full_name}</p>
-            <p>Email: {email or 'не получен'}</p>
-            <p>Ваши токены:</p>
-            <pre>Access Token: {access_token_jwt}</pre>
-            <pre>Refresh Token: {refresh_token_jwt}</pre>
-            <p>Вы можете закрыть это окно.</p>
-        </body>
-    </html>
-    """
-
-# ==================== СБРОС ПАРОЛЯ ====================
-
-@app.post("/auth/request-reset")
-@limiter.limit("3/minute")
-async def request_reset(request: Request, email: str):
-    """Запрос на сброс пароля. Отправляет ссылку на почту."""
-    
-    conn = get_db()
-    user = conn.execute(
-        "SELECT id, email FROM users WHERE email = ?",
-        (email,)
-    ).fetchone()
-    conn.close()
-    
-    if not user:
-        logger.info(f"Запрос сброса для несуществующего email: {email}")
-        return {"message": "Если этот email зарегистрирован, мы отправили ссылку для сброса пароля"}
-    
-    token = generate_reset_token()
-    expires = get_reset_token_expires()
-    
-    conn = get_db()
-    conn.execute(
-        "UPDATE users SET reset_token = ?, reset_token_expires = ? WHERE id = ?",
-        (token, expires, user["id"])
-    )
-    conn.commit()
-    conn.close()
-    
-    reset_link = f"https://vpn4friends.duckdns.org:8443/reset-password?token={token}"
-    
-    subject = "🔐 Сброс пароля для VPN Service"
-    body = f"""
-Здравствуйте!
-
-Вы запросили сброс пароля для вашего аккаунта в VPN Service.
-
-Перейдите по ссылке, чтобы установить новый пароль:
-{reset_link}
-
-Ссылка действительна в течение 1 часа.
-
-Если вы не запрашивали сброс пароля, просто проигнорируйте это письмо.
-
-С уважением,
-VPN Service
-"""
-    
-    send_email(email, subject, body)
-    logger.info(f"Ссылка для сброса пароля отправлена на {email}")
-    
-    return {"message": "Если этот email зарегистрирован, мы отправили ссылку для сброса пароля"}
-
-@app.post("/auth/reset-password")
-@limiter.limit("3/minute")
-async def reset_password(request: Request, reset_data: ResetPasswordRequest):
-    """Сброс пароля по токену"""
-    
-    conn = get_db()
-    user = conn.execute(
-        "SELECT id, reset_token, reset_token_expires FROM users WHERE reset_token = ?",
-        (reset_data.token,)
-    ).fetchone()
-    
-    if not user:
-        conn.close()
-        raise HTTPException(status_code=400, detail="Неверный или устаревший токен")
-    
-    if not is_token_valid(user["reset_token_expires"]):
-        conn.close()
-        raise HTTPException(status_code=400, detail="Токен истёк. Запросите сброс заново.")
-    
-    hashed_password = get_password_hash(reset_data.new_password)
-    
-    conn.execute(
-        "UPDATE users SET hashed_password = ?, reset_token = NULL, reset_token_expires = NULL WHERE id = ?",
-        (hashed_password, user["id"])
-    )
-    conn.commit()
-    conn.close()
-    
-    logger.info(f"Пароль успешно сброшен для пользователя {user['id']}")
-    
-    return {"message": "Пароль успешно изменён. Теперь вы можете войти с новым паролем."}
-
-@app.get("/reset-password")
-async def reset_password_page(token: str):
-    """Страница для сброса пароля (для теста через браузер)"""
-    return f"""
-    <html>
-        <head><title>Сброс пароля</title></head>
-        <body>
-            <h1>Сброс пароля</h1>
-            <p>Токен: {token}</p>
-            <form action="/auth/reset-password" method="post">
-                <input type="hidden" name="token" value="{token}">
-                <label>Новый пароль: <input type="password" name="new_password"></label>
-                <button type="submit">Сбросить пароль</button>
-            </form>
-        </body>
-    </html>
-    """
 
 # ==================== ОСТАЛЬНЫЕ ЭНДПОИНТЫ ====================
 
@@ -1041,21 +386,6 @@ def delete_user(request: Request, user_id: int, x_api_key: str = Header(...)):
     except Exception as e:
         print(f"Ошибка удаления клиента из Xray: {e}")
     return {"message": f"Пользователь {user_id} удалён"}
-
-def remove_client_from_xray(uuid: str):
-    try:
-        with open(XRAY_CONFIG_PATH, "r") as f:
-            config = json.load(f)
-        for inbound in config.get("inbounds", []):
-            if inbound.get("protocol") == "vless":
-                clients = inbound.get("settings", {}).get("clients", [])
-                clients = [c for c in clients if c.get("id") != uuid]
-                inbound["settings"]["clients"] = clients
-                break
-        with open(XRAY_CONFIG_PATH, "w") as f:
-            json.dump(config, f, indent=2)
-    except Exception as e:
-        raise Exception(f"Ошибка удаления клиента из Xray: {str(e)}")
 
 @app.post("/users/{user_id}/extend")
 @limiter.limit("10/minute")
