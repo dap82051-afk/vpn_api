@@ -10,14 +10,43 @@ import secrets
 import requests
 import base64
 import httpx
+import time
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 
+# === ИМПОРТЫ ДЛЯ RATE LIMITING И ЛОГИРОВАНИЯ ===
+from rate_limiter import limiter, rate_limit_exceeded_handler
+from slowapi.middleware import SlowAPIMiddleware
+from slowapi.errors import RateLimitExceeded
+from logging_config import logger
+
 load_dotenv()
 
 app = FastAPI(title="VPN API", description="Управление VPN-клиентами")
+
+# === RATE LIMITING ===
+app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+app.state.limiter = limiter
+app.add_middleware(SlowAPIMiddleware)
+
+# === MIDDLEWARE ДЛЯ ЛОГИРОВАНИЯ ЗАПРОСОВ ===
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    start_time = time.time()
+    client_ip = request.client.host if request.client else "unknown"
+    logger.info(f"→ {request.method} {request.url.path} from {client_ip}")
+    
+    try:
+        response = await call_next(request)
+    except Exception as e:
+        logger.error(f"❌ Ошибка при обработке запроса: {e}", exc_info=True)
+        raise
+    
+    duration = time.time() - start_time
+    logger.info(f"← {request.method} {request.url.path} → {response.status_code} ({duration:.3f}s)")
+    return response
 
 # === НАСТРОЙКИ ===
 ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "vpn_super_secret_key_12345")
@@ -40,6 +69,13 @@ GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
 GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET")
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v1/userinfo"
+
+# === НАСТРОЙКИ VK OAUTH ===
+VK_CLIENT_ID = os.getenv("VK_CLIENT_ID")
+VK_CLIENT_SECRET = os.getenv("VK_CLIENT_SECRET")
+VK_TOKEN_URL = "https://oauth.vk.com/access_token"
+VK_USERINFO_URL = "https://api.vk.com/method/users.get"
+VK_API_VERSION = "5.131"
 
 # === PWD CONTEXT ===
 pwd_context = CryptContext(schemes=["sha256_crypt"], deprecated="auto")
@@ -96,6 +132,10 @@ class GoogleAuthRequest(BaseModel):
     code: str
     redirect_uri: str
 
+class VKAuthRequest(BaseModel):
+    code: str
+    redirect_uri: str = "https://vpn4friends.duckdns.org:8443/auth/vk/callback"
+
 # === ФУНКЦИИ БД ===
 def get_db():
     conn = sqlite3.connect(DB_PATH)
@@ -128,6 +168,10 @@ def init_db():
         conn.execute("ALTER TABLE users ADD COLUMN google_id TEXT")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_google_id ON users(google_id)")
 
+    if "vk_id" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN vk_id TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_vk_id ON users(vk_id)")
+
     conn.execute("""
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -141,7 +185,8 @@ def init_db():
             email TEXT,
             hashed_password TEXT,
             full_name TEXT,
-            google_id TEXT
+            google_id TEXT,
+            vk_id TEXT
         )
     """)
     conn.commit()
@@ -281,7 +326,8 @@ def extend_user_subscription(user_id: int, days: int):
 # ==================== ЭНДПОИНТЫ АВТОРИЗАЦИИ ====================
 
 @app.post("/auth/register", response_model=UserAuthResponse)
-def auth_register(user_data: UserAuthCreate):
+@limiter.limit("5/minute")
+def auth_register(request: Request, user_data: UserAuthCreate):
     conn = get_db()
     cursor = conn.cursor()
     existing = cursor.execute("SELECT id FROM users WHERE email = ?", (user_data.email,)).fetchone()
@@ -311,26 +357,39 @@ def auth_register(user_data: UserAuthCreate):
     return {"id": user_id, "email": user_data.email, "full_name": user_data.full_name}
 
 @app.post("/auth/login", response_model=TokenResponse)
-def auth_login(form_data: OAuth2PasswordRequestForm = Depends()):
-    conn = get_db()
-    user = conn.execute(
-        "SELECT id, email, hashed_password, full_name FROM users WHERE email = ?",
-        (form_data.username,)
-    ).fetchone()
-    conn.close()
-    if not user or not verify_password(form_data.password, user["hashed_password"]):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    access_token = create_access_token(data={"sub": str(user["id"])})
-    refresh_token = create_refresh_token(data={"sub": str(user["id"])})
-    return {"access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"}
+@limiter.limit("3/minute")
+def auth_login(request: Request, form_data: OAuth2PasswordRequestForm = Depends()):
+    try:
+        conn = get_db()
+        user = conn.execute(
+            "SELECT id, email, hashed_password, full_name FROM users WHERE email = ?",
+            (form_data.username,)
+        ).fetchone()
+        conn.close()
+        
+        if not user or not verify_password(form_data.password, user["hashed_password"]):
+            logger.warning(f"Неудачная попытка входа для {form_data.username} с IP {request.client.host}")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Incorrect email or password",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        
+        access_token = create_access_token(data={"sub": str(user["id"])})
+        refresh_token = create_refresh_token(data={"sub": str(user["id"])})
+        
+        logger.info(f"✅ Успешный вход: {user['email']} (ID: {user['id']})")
+        
+        return {"access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Ошибка в /auth/login: {e}", exc_info=True)
+        raise
 
 @app.post("/auth/refresh", response_model=TokenResponse)
-def auth_refresh(request: RefreshRequest):
-    payload = decode_token(request.refresh_token)
+def auth_refresh(request: Request, refresh_request: RefreshRequest):
+    payload = decode_token(refresh_request.refresh_token)
     if payload is None:
         raise HTTPException(status_code=401, detail="Invalid refresh token")
     user_id = payload.get("sub")
@@ -342,21 +401,21 @@ def auth_refresh(request: RefreshRequest):
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
     new_access_token = create_access_token(data={"sub": str(user["id"])})
-    return {"access_token": new_access_token, "refresh_token": request.refresh_token, "token_type": "bearer"}
+    return {"access_token": new_access_token, "refresh_token": refresh_request.refresh_token, "token_type": "bearer"}
 
 # ==================== GOOGLE OAUTH ====================
 
 @app.post("/auth/google", response_model=TokenResponse)
-async def auth_google(request: GoogleAuthRequest):
-    """Вход через Google (для мобильного приложения)"""
+@limiter.limit("5/minute")
+async def auth_google(request: Request, google_request: GoogleAuthRequest):
     async with httpx.AsyncClient() as client:
         token_response = await client.post(
             GOOGLE_TOKEN_URL,
             data={
-                "code": request.code,
+                "code": google_request.code,
                 "client_id": GOOGLE_CLIENT_ID,
                 "client_secret": GOOGLE_CLIENT_SECRET,
-                "redirect_uri": request.redirect_uri,
+                "redirect_uri": google_request.redirect_uri,
                 "grant_type": "authorization_code"
             }
         )
@@ -430,8 +489,7 @@ async def auth_google(request: GoogleAuthRequest):
     }
 
 @app.get("/auth/google/callback")
-async def google_callback(code: str):
-    """Обработка callback от Google (для теста через браузер)"""
+async def google_callback(request: Request, code: str):
     async with httpx.AsyncClient() as client:
         token_response = await client.post(
             "https://oauth2.googleapis.com/token",
@@ -519,14 +577,222 @@ async def google_callback(code: str):
     </html>
     """
 
+# ==================== VK OAUTH ====================
+
+@app.post("/auth/vk", response_model=TokenResponse)
+@limiter.limit("5/minute")
+async def auth_vk(request: Request, vk_request: VKAuthRequest):
+    async with httpx.AsyncClient() as client:
+        token_response = await client.get(
+            VK_TOKEN_URL,
+            params={
+                "client_id": VK_CLIENT_ID,
+                "client_secret": VK_CLIENT_SECRET,
+                "code": vk_request.code,
+                "redirect_uri": vk_request.redirect_uri
+            }
+        )
+        if token_response.status_code != 200:
+            raise HTTPException(status_code=400, detail=f"Ошибка обмена кода: {token_response.text}")
+        token_data = token_response.json()
+        access_token = token_data.get("access_token")
+        user_id = token_data.get("user_id")
+        email = token_data.get("email")
+        if not access_token or not user_id:
+            raise HTTPException(status_code=400, detail="Не получены access_token или user_id")
+    
+    async with httpx.AsyncClient() as client:
+        userinfo_response = await client.get(
+            VK_USERINFO_URL,
+            params={
+                "user_ids": user_id,
+                "fields": "first_name,last_name",
+                "access_token": access_token,
+                "v": VK_API_VERSION
+            }
+        )
+        if userinfo_response.status_code != 200:
+            raise HTTPException(status_code=400, detail=f"Ошибка получения данных: {userinfo_response.text}")
+        userinfo = userinfo_response.json()
+        if "response" not in userinfo or not userinfo["response"]:
+            raise HTTPException(status_code=400, detail="Не получены данные пользователя")
+        user_data = userinfo["response"][0]
+        first_name = user_data.get("first_name", "")
+        last_name = user_data.get("last_name", "")
+        full_name = f"{first_name} {last_name}".strip() or f"VK_{user_id}"
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    user = cursor.execute(
+        "SELECT id, email, full_name FROM users WHERE vk_id = ?",
+        (str(user_id),)
+    ).fetchone()
+    
+    if not user and email:
+        user = cursor.execute(
+            "SELECT id, email, full_name FROM users WHERE email = ?",
+            (email,)
+        ).fetchone()
+    
+    if not user:
+        user_uuid = str(uuid.uuid4())
+        config = generate_user_config(user_uuid)
+        created_at = datetime.now().isoformat()
+        
+        cursor.execute(
+            """INSERT INTO users (name, uuid, config, email, full_name, vk_id, created_at, is_active)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (full_name, user_uuid, config, email or f"vk_{user_id}@vk.com", full_name, str(user_id), created_at, 1)
+        )
+        conn.commit()
+        user_id_db = cursor.lastrowid
+        
+        try:
+            add_client_to_xray(user_uuid)
+            reload_xray()
+        except Exception as e:
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id_db,))
+            conn.commit()
+            conn.close()
+            raise HTTPException(status_code=500, detail=f"Ошибка добавления в Xray: {str(e)}")
+        
+        user = {"id": user_id_db, "email": email or f"vk_{user_id}@vk.com", "full_name": full_name}
+    else:
+        if not user["vk_id"] or user["vk_id"] != str(user_id):
+            cursor.execute(
+                "UPDATE users SET vk_id = ? WHERE id = ?",
+                (str(user_id), user["id"])
+            )
+            conn.commit()
+    
+    conn.close()
+    
+    access_token_jwt = create_access_token(data={"sub": str(user["id"])})
+    refresh_token_jwt = create_refresh_token(data={"sub": str(user["id"])})
+    
+    return {
+        "access_token": access_token_jwt,
+        "refresh_token": refresh_token_jwt,
+        "token_type": "bearer"
+    }
+
+@app.get("/auth/vk/callback")
+async def vk_callback(request: Request, code: str):
+    async with httpx.AsyncClient() as client:
+        token_response = await client.get(
+            VK_TOKEN_URL,
+            params={
+                "client_id": VK_CLIENT_ID,
+                "client_secret": VK_CLIENT_SECRET,
+                "code": code,
+                "redirect_uri": "https://vpn4friends.duckdns.org:8443/auth/vk/callback"
+            }
+        )
+        if token_response.status_code != 200:
+            return {"error": "Ошибка обмена кода", "details": token_response.text}
+        token_data = token_response.json()
+        access_token = token_data.get("access_token")
+        user_id = token_data.get("user_id")
+        email = token_data.get("email")
+        if not access_token or not user_id:
+            return {"error": "Не получены access_token или user_id"}
+    
+    async with httpx.AsyncClient() as client:
+        userinfo_response = await client.get(
+            VK_USERINFO_URL,
+            params={
+                "user_ids": user_id,
+                "fields": "first_name,last_name",
+                "access_token": access_token,
+                "v": VK_API_VERSION
+            }
+        )
+        if userinfo_response.status_code != 200:
+            return {"error": "Ошибка получения данных", "details": userinfo_response.text}
+        userinfo = userinfo_response.json()
+        if "response" not in userinfo or not userinfo["response"]:
+            return {"error": "Не получены данные пользователя"}
+        user_data = userinfo["response"][0]
+        first_name = user_data.get("first_name", "")
+        last_name = user_data.get("last_name", "")
+        full_name = f"{first_name} {last_name}".strip() or f"VK_{user_id}"
+    
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    user = cursor.execute(
+        "SELECT id, email, full_name FROM users WHERE vk_id = ?",
+        (str(user_id),)
+    ).fetchone()
+    
+    if not user and email:
+        user = cursor.execute(
+            "SELECT id, email, full_name FROM users WHERE email = ?",
+            (email,)
+        ).fetchone()
+    
+    if not user:
+        user_uuid = str(uuid.uuid4())
+        config = generate_user_config(user_uuid)
+        created_at = datetime.now().isoformat()
+        
+        cursor.execute(
+            """INSERT INTO users (name, uuid, config, email, full_name, vk_id, created_at, is_active)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (full_name, user_uuid, config, email or f"vk_{user_id}@vk.com", full_name, str(user_id), created_at, 1)
+        )
+        conn.commit()
+        user_id_db = cursor.lastrowid
+        
+        try:
+            add_client_to_xray(user_uuid)
+            reload_xray()
+        except Exception as e:
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id_db,))
+            conn.commit()
+            conn.close()
+            return {"error": f"Ошибка добавления в Xray: {str(e)}"}
+        
+        user = {"id": user_id_db, "email": email or f"vk_{user_id}@vk.com", "full_name": full_name}
+    else:
+        if not user["vk_id"] or user["vk_id"] != str(user_id):
+            cursor.execute(
+                "UPDATE users SET vk_id = ? WHERE id = ?",
+                (str(user_id), user["id"])
+            )
+            conn.commit()
+    
+    conn.close()
+    
+    access_token_jwt = create_access_token(data={"sub": str(user["id"])})
+    refresh_token_jwt = create_refresh_token(data={"sub": str(user["id"])})
+    
+    return f"""
+    <html>
+        <body>
+            <h1>✅ Вход через VK выполнен!</h1>
+            <p>VK ID: {user_id}</p>
+            <p>Имя: {full_name}</p>
+            <p>Email: {email or 'не получен'}</p>
+            <p>Ваши токены:</p>
+            <pre>Access Token: {access_token_jwt}</pre>
+            <pre>Refresh Token: {refresh_token_jwt}</pre>
+            <p>Вы можете закрыть это окно.</p>
+        </body>
+    </html>
+    """
+
 # ==================== ОСТАЛЬНЫЕ ЭНДПОИНТЫ ====================
 
 @app.get("/")
-def read_root():
+@limiter.limit("10/minute")
+def read_root(request: Request):
     return {"message": "VPN API is running"}
 
 @app.post("/users", response_model=UserResponse)
-def create_user(user: UserCreate, x_api_key: str = Header(...)):
+@limiter.limit("10/minute")
+def create_user(request: Request, user: UserCreate, x_api_key: str = Header(...)):
     if x_api_key != ADMIN_API_KEY:
         raise HTTPException(status_code=403, detail="Неверный API-ключ")
     user_uuid = str(uuid.uuid4())
@@ -563,7 +829,8 @@ def create_user(user: UserCreate, x_api_key: str = Header(...)):
     }
 
 @app.get("/users", response_model=list[UserResponse])
-def list_users(x_api_key: str = Header(...)):
+@limiter.limit("10/minute")
+def list_users(request: Request, x_api_key: str = Header(...)):
     if x_api_key != ADMIN_API_KEY:
         raise HTTPException(status_code=403, detail="Неверный API-ключ")
     conn = get_db()
@@ -572,7 +839,8 @@ def list_users(x_api_key: str = Header(...)):
     return [dict(row) for row in rows]
 
 @app.get("/config/{user_id}")
-def get_config(user_id: int, x_api_key: str = Header(...)):
+@limiter.limit("10/minute")
+def get_config(request: Request, user_id: int, x_api_key: str = Header(...)):
     if x_api_key != ADMIN_API_KEY:
         raise HTTPException(status_code=403, detail="Неверный API-ключ")
     conn = get_db()
@@ -587,7 +855,8 @@ def get_config(user_id: int, x_api_key: str = Header(...)):
     return {"config": row["config"]}
 
 @app.delete("/users/{user_id}")
-def delete_user(user_id: int, x_api_key: str = Header(...)):
+@limiter.limit("10/minute")
+def delete_user(request: Request, user_id: int, x_api_key: str = Header(...)):
     if x_api_key != ADMIN_API_KEY:
         raise HTTPException(status_code=403, detail="Неверный API-ключ")
     conn = get_db()
@@ -622,7 +891,8 @@ def remove_client_from_xray(uuid: str):
         raise Exception(f"Ошибка удаления клиента из Xray: {str(e)}")
 
 @app.post("/users/{user_id}/extend")
-def extend_user(user_id: int, days: int, x_api_key: str = Header(...)):
+@limiter.limit("10/minute")
+def extend_user(request: Request, user_id: int, days: int, x_api_key: str = Header(...)):
     if x_api_key != ADMIN_API_KEY:
         raise HTTPException(status_code=403, detail="Неверный API-ключ")
     conn = get_db()
@@ -639,7 +909,8 @@ def extend_user(user_id: int, days: int, x_api_key: str = Header(...)):
 # ==================== НОВЫЕ ЭНДПОИНТЫ ====================
 
 @app.post("/admin/generate-link")
-def generate_link(name: str, days: int = 30, x_api_key: str = Header(...)):
+@limiter.limit("10/minute")
+def generate_link(request: Request, name: str, days: int = 30, x_api_key: str = Header(...)):
     if x_api_key != ADMIN_API_KEY:
         raise HTTPException(status_code=403, detail="Неверный API-ключ")
     token = secrets.token_urlsafe(16)
@@ -666,8 +937,9 @@ def generate_link(name: str, days: int = 30, x_api_key: str = Header(...)):
     }
 
 @app.post("/register")
-def register_user(request: RegisterRequest):
-    token = request.token
+@limiter.limit("10/minute")
+def register_user(request: Request, register_request: RegisterRequest):
+    token = register_request.token
     conn = get_db()
     user = conn.execute(
         "SELECT id, name, uuid, expires_at, is_active FROM users WHERE token = ?",
@@ -697,7 +969,7 @@ def register_user(request: RegisterRequest):
     }
 
 @app.get("/check-token/{token}")
-def check_token(token: str):
+def check_token(request: Request, token: str):
     conn = get_db()
     user = conn.execute(
         "SELECT id, name, expires_at, is_active FROM users WHERE token = ?",
@@ -713,7 +985,8 @@ def check_token(token: str):
 # ==================== API ДЛЯ МОБИЛЬНОГО ПРИЛОЖЕНИЯ ====================
 
 @app.post("/app/register")
-async def app_register(name: str, token: str):
+@limiter.limit("10/minute")
+async def app_register(request: Request, name: str, token: str):
     conn = get_db()
     user = conn.execute(
         "SELECT id, name, uuid, expires_at, is_active FROM users WHERE token = ?",
@@ -744,7 +1017,8 @@ async def app_register(name: str, token: str):
     }
 
 @app.get("/app/status/{user_id}")
-async def app_status(user_id: int, current_user: dict = Depends(get_current_user)):
+@limiter.limit("10/minute")
+async def app_status(request: Request, user_id: int, current_user: dict = Depends(get_current_user)):
     if int(user_id) != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
     conn = get_db()
@@ -772,7 +1046,8 @@ async def app_status(user_id: int, current_user: dict = Depends(get_current_user
         return {"user_id": user_id, "name": user["name"], "status": "error", "message": "Ошибка проверки срока"}
 
 @app.get("/app/config/{user_id}")
-async def app_config(user_id: int, current_user: dict = Depends(get_current_user)):
+@limiter.limit("10/minute")
+async def app_config(request: Request, user_id: int, current_user: dict = Depends(get_current_user)):
     if int(user_id) != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
     conn = get_db()
@@ -795,7 +1070,8 @@ async def app_config(user_id: int, current_user: dict = Depends(get_current_user
     return {"config": user["config"], "message": "Конфиг получен"}
 
 @app.post("/app/extend/{user_id}")
-async def app_extend(user_id: int, days: int = 30, current_user: dict = Depends(get_current_user)):
+@limiter.limit("10/minute")
+async def app_extend(request: Request, user_id: int, days: int = 30, current_user: dict = Depends(get_current_user)):
     if int(user_id) != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
     result = extend_user_subscription(user_id, days)
@@ -806,7 +1082,8 @@ async def app_extend(user_id: int, days: int = 30, current_user: dict = Depends(
 # ==================== ПЛАТЕЖИ ====================
 
 @app.post("/api/payment/create", response_model=PaymentResponse)
-async def create_payment(payment: PaymentCreate, current_user: dict = Depends(get_current_user)):
+@limiter.limit("10/minute")
+async def create_payment(request: Request, payment: PaymentCreate, current_user: dict = Depends(get_current_user)):
     if int(payment.user_id) != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
     try:
@@ -847,7 +1124,7 @@ async def payment_webhook(request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/payment/success")
-async def payment_success(user_id: int, days: int = 30):
+async def payment_success(request: Request, user_id: int, days: int = 30):
     return {
         "message": "✅ Оплата прошла успешно!",
         "user_id": user_id,
