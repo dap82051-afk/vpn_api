@@ -2593,3 +2593,5 @@ sqlite3.ProgrammingError: SQLite objects created in a thread can only be used in
 2026-06-24 13:03:06 - root - INFO - ← POST /admin/login → 303 (0.002s) | user_id: anonymous
 2026-06-24 13:03:07 - root - INFO - → GET /admin/dashboard from 146.158.80.147 | user_id: anonymous
 2026-06-24 13:03:07 - root - INFO - ← GET /admin/dashboard → 200 (0.002s) | user_id: anonymous
+2026-06-24 13:15:22 - root - INFO - → GET /cgi-bin/luci/;stok=/locale from 5.61.209.43 | user_id: anonymous
+2026-06-24 13:15:22 - root - INFO - ← GET /cgi-bin/luci/;stok=/locale → 404 (0.015s) | user_id: anonymous
