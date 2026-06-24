@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Request
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlite3 import Connection
 from datetime import datetime
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import httpx
 import uuid
 
@@ -28,7 +28,7 @@ router = APIRouter(prefix="/auth", tags=["authentication"])
 
 class UserAuthCreate(BaseModel):
     email: str
-    password: str
+    password: str = Field(..., min_length=8, description="Пароль должен содержать минимум 8 символов")
     full_name: str
 
 class UserAuthResponse(BaseModel):
@@ -46,7 +46,7 @@ class VKAuthRequest(BaseModel):
 
 class ResetPasswordRequest(BaseModel):
     token: str
-    new_password: str
+    new_password: str = Field(..., min_length=8, description="Новый пароль должен содержать минимум 8 символов")
 
 # ==================== РЕГИСТРАЦИЯ И ЛОГИН ====================
 

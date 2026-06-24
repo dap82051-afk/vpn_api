@@ -1,5 +1,6 @@
 from fastapi import FastAPI, HTTPException, Header, Request, Depends, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, EmailStr, ConfigDict, field_validator, model_validator
 from typing import Annotated, Optional
 import sqlite3
@@ -32,7 +33,29 @@ from utils.xray import generate_user_config, add_client_to_xray, reload_xray, re
 
 load_dotenv()
 
-app = FastAPI(title="VPN API", description="Управление VPN-клиентами")
+app = FastAPI(
+    title="VPN API",
+    description="API для управления VPN-сервисом. Поддерживает регистрацию, авторизацию (email, Google, VK), управление подписками, платежи через ЮKassa и интеграцию с Xray.",
+    version="1.0.0",
+    contact={
+        "name": "VPN Service",
+        "email": "dap82051@gmail.com",
+    },
+    license_info={
+        "name": "MIT",
+    },
+    docs_url="/docs",
+    redoc_url="/redoc",
+)
+
+# === CORS ===
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # === RATE LIMITING ===
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
@@ -297,12 +320,27 @@ def extend_user_subscription(user_id: int, days: int):
 
 # ==================== ОСТАЛЬНЫЕ ЭНДПОИНТЫ ====================
 
-@app.get("/")
+@app.get(
+    "/",
+    summary="Проверка работоспособности API",
+    description="Возвращает приветственное сообщение. Используется для проверки, что сервер запущен и отвечает.",
+    responses={200: {"description": "API работает"}}
+)
 @limiter.limit("10/minute")
 def read_root(request: Request):
     return {"message": "VPN API is running"}
 
-@app.post("/users", response_model=UserResponse)
+@app.post(
+    "/users",
+    response_model=UserResponse,
+    summary="Создание пользователя админом",
+    description="Создаёт нового пользователя с указанным именем и сроком подписки. Требуется API-ключ в заголовке `x-api-key`.",
+    responses={
+        200: {"description": "Пользователь создан", "model": UserResponse},
+        403: {"description": "Неверный API-ключ"},
+        500: {"description": "Ошибка сервера"}
+    }
+)
 @limiter.limit("10/minute")
 def create_user(request: Request, user: UserCreate, x_api_key: str = Header(...)):
     if x_api_key != ADMIN_API_KEY:
@@ -340,7 +378,16 @@ def create_user(request: Request, user: UserCreate, x_api_key: str = Header(...)
         "expires_at": expires_at
     }
 
-@app.get("/users", response_model=list[UserResponse])
+@app.get(
+    "/users",
+    response_model=list[UserResponse],
+    summary="Список всех пользователей",
+    description="Возвращает список всех пользователей. Требуется API-ключ.",
+    responses={
+        200: {"description": "Список пользователей", "model": list[UserResponse]},
+        403: {"description": "Неверный API-ключ"}
+    }
+)
 @limiter.limit("10/minute")
 def list_users(request: Request, x_api_key: str = Header(...)):
     if x_api_key != ADMIN_API_KEY:
@@ -350,7 +397,16 @@ def list_users(request: Request, x_api_key: str = Header(...)):
     conn.close()
     return [dict(row) for row in rows]
 
-@app.get("/config/{user_id}")
+@app.get(
+    "/config/{user_id}",
+    summary="Получение VLESS-конфига пользователя",
+    description="Возвращает VLESS-конфиг для пользователя. Требуется API-ключ.",
+    responses={
+        200: {"description": "Конфиг получен"},
+        403: {"description": "Доступ истёк или неверный ключ"},
+        404: {"description": "Пользователь не найден"}
+    }
+)
 @limiter.limit("10/minute")
 def get_config(request: Request, user_id: int, x_api_key: str = Header(...)):
     if x_api_key != ADMIN_API_KEY:
@@ -366,7 +422,16 @@ def get_config(request: Request, user_id: int, x_api_key: str = Header(...)):
             raise HTTPException(status_code=403, detail="Доступ истёк")
     return {"config": row["config"]}
 
-@app.delete("/users/{user_id}")
+@app.delete(
+    "/users/{user_id}",
+    summary="Удаление пользователя",
+    description="Удаляет пользователя и его конфиг из Xray. Требуется API-ключ.",
+    responses={
+        200: {"description": "Пользователь удалён"},
+        403: {"description": "Неверный API-ключ"},
+        404: {"description": "Пользователь не найден"}
+    }
+)
 @limiter.limit("10/minute")
 def delete_user(request: Request, user_id: int, x_api_key: str = Header(...)):
     if x_api_key != ADMIN_API_KEY:
@@ -387,7 +452,16 @@ def delete_user(request: Request, user_id: int, x_api_key: str = Header(...)):
         print(f"Ошибка удаления клиента из Xray: {e}")
     return {"message": f"Пользователь {user_id} удалён"}
 
-@app.post("/users/{user_id}/extend")
+@app.post(
+    "/users/{user_id}/extend",
+    summary="Продление подписки пользователя",
+    description="Продлевает подписку пользователя на указанное количество дней. Требуется API-ключ.",
+    responses={
+        200: {"description": "Подписка продлена"},
+        403: {"description": "Неверный API-ключ"},
+        404: {"description": "Пользователь не найден"}
+    }
+)
 @limiter.limit("10/minute")
 def extend_user(request: Request, user_id: int, days: int, x_api_key: str = Header(...)):
     if x_api_key != ADMIN_API_KEY:
@@ -405,7 +479,16 @@ def extend_user(request: Request, user_id: int, days: int, x_api_key: str = Head
 
 # ==================== НОВЫЕ ЭНДПОИНТЫ ====================
 
-@app.post("/admin/generate-link")
+@app.post(
+    "/admin/generate-link",
+    summary="Генерация пригласительной ссылки",
+    description="Создаёт нового пользователя с токеном и генерирует пригласительную ссылку для активации. Требуется API-ключ.",
+    responses={
+        200: {"description": "Ссылка сгенерирована"},
+        403: {"description": "Неверный API-ключ"},
+        500: {"description": "Ошибка сервера"}
+    }
+)
 @limiter.limit("10/minute")
 def generate_link(request: Request, name: str, days: int = 30, x_api_key: str = Header(...)):
     if x_api_key != ADMIN_API_KEY:
@@ -433,7 +516,17 @@ def generate_link(request: Request, name: str, days: int = 30, x_api_key: str = 
         "expires_days": days
     }
 
-@app.post("/register")
+@app.post(
+    "/register",
+    summary="Активация пользователя по токену",
+    description="Активирует пользователя по токену из пригласительной ссылки. Возвращает VLESS-конфиг.",
+    responses={
+        200: {"description": "Пользователь активирован"},
+        400: {"description": "Токен уже использован"},
+        404: {"description": "Неверный или устаревший токен"},
+        500: {"description": "Ошибка сервера"}
+    }
+)
 @limiter.limit("10/minute")
 def register_user(request: Request, register_request: RegisterRequest):
     token = register_request.token
@@ -465,7 +558,16 @@ def register_user(request: Request, register_request: RegisterRequest):
         "message": "✅ Пользователь активирован! Конфиг готов к использованию."
     }
 
-@app.get("/check-token/{token}")
+@app.get(
+    "/check-token/{token}",
+    summary="Проверка валидности токена",
+    description="Проверяет, существует ли токен и не был ли он уже использован.",
+    responses={
+        200: {"description": "Токен валидный"},
+        400: {"description": "Токен уже использован"},
+        404: {"description": "Токен не найден"}
+    }
+)
 def check_token(request: Request, token: str):
     conn = get_db()
     user = conn.execute(
@@ -481,7 +583,17 @@ def check_token(request: Request, token: str):
 
 # ==================== API ДЛЯ МОБИЛЬНОГО ПРИЛОЖЕНИЯ ====================
 
-@app.post("/app/register")
+@app.post(
+    "/app/register",
+    summary="Регистрация в мобильном приложении",
+    description="Активирует пользователя по токену из пригласительной ссылки. Для мобильного приложения.",
+    responses={
+        200: {"description": "Пользователь активирован"},
+        400: {"description": "Токен уже использован"},
+        404: {"description": "Неверный или устаревший токен"},
+        500: {"description": "Ошибка сервера"}
+    }
+)
 @limiter.limit("10/minute")
 async def app_register(request: Request, name: str, token: str):
     conn = get_db()
@@ -513,7 +625,16 @@ async def app_register(request: Request, name: str, token: str):
         "message": "✅ Пользователь активирован!"
     }
 
-@app.get("/app/status/{user_id}")
+@app.get(
+    "/app/status/{user_id}",
+    summary="Статус подписки пользователя",
+    description="Возвращает информацию о подписке: активна, истекла, бессрочная. Требуется JWT-токен.",
+    responses={
+        200: {"description": "Статус подписки"},
+        403: {"description": "Доступ запрещён"},
+        404: {"description": "Пользователь не найден"}
+    }
+)
 @limiter.limit("10/minute")
 async def app_status(request: Request, user_id: int, current_user: dict = Depends(get_current_user)):
     if int(user_id) != current_user["id"]:
@@ -542,7 +663,16 @@ async def app_status(request: Request, user_id: int, current_user: dict = Depend
     except:
         return {"user_id": user_id, "name": user["name"], "status": "error", "message": "Ошибка проверки срока"}
 
-@app.get("/app/config/{user_id}")
+@app.get(
+    "/app/config/{user_id}",
+    summary="Получение VLESS-конфига в приложении",
+    description="Возвращает VLESS-конфиг для подключения к VPN. Требуется JWT-токен.",
+    responses={
+        200: {"description": "Конфиг получен"},
+        403: {"description": "Доступ запрещён или истёк"},
+        404: {"description": "Пользователь не найден"}
+    }
+)
 @limiter.limit("10/minute")
 async def app_config(request: Request, user_id: int, current_user: dict = Depends(get_current_user)):
     if int(user_id) != current_user["id"]:
@@ -566,7 +696,16 @@ async def app_config(request: Request, user_id: int, current_user: dict = Depend
             pass
     return {"config": user["config"], "message": "Конфиг получен"}
 
-@app.post("/app/extend/{user_id}")
+@app.post(
+    "/app/extend/{user_id}",
+    summary="Продление подписки в приложении",
+    description="Продлевает подписку пользователя на указанное количество дней. Требуется JWT-токен.",
+    responses={
+        200: {"description": "Подписка продлена"},
+        403: {"description": "Доступ запрещён"},
+        404: {"description": "Пользователь не найден"}
+    }
+)
 @limiter.limit("10/minute")
 async def app_extend(request: Request, user_id: int, days: int = 30, current_user: dict = Depends(get_current_user)):
     if int(user_id) != current_user["id"]:
@@ -578,7 +717,17 @@ async def app_extend(request: Request, user_id: int, days: int = 30, current_use
 
 # ==================== ПЛАТЕЖИ ====================
 
-@app.post("/api/payment/create", response_model=PaymentResponse)
+@app.post(
+    "/api/payment/create",
+    response_model=PaymentResponse,
+    summary="Создание платежа",
+    description="Создаёт платёж в ЮKassa и возвращает ссылку для оплаты. Требуется JWT-токен.",
+    responses={
+        200: {"description": "Платёж создан", "model": PaymentResponse},
+        403: {"description": "Доступ запрещён"},
+        500: {"description": "Ошибка сервера"}
+    }
+)
 @limiter.limit("10/minute")
 async def create_payment(request: Request, payment: PaymentCreate, current_user: dict = Depends(get_current_user)):
     if int(payment.user_id) != current_user["id"]:
@@ -598,7 +747,15 @@ async def create_payment(request: Request, payment: PaymentCreate, current_user:
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/payment/webhook")
+@app.post(
+    "/api/payment/webhook",
+    summary="Webhook для уведомлений от ЮKassa",
+    description="Обрабатывает уведомления от ЮKassa об успешных платежах. Публичный эндпоинт.",
+    responses={
+        200: {"description": "Уведомление обработано"},
+        500: {"description": "Ошибка сервера"}
+    }
+)
 async def payment_webhook(request: Request):
     try:
         body = await request.json()
@@ -620,7 +777,12 @@ async def payment_webhook(request: Request):
         print(f"❌ Ошибка обработки webhook: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/payment/success")
+@app.get(
+    "/payment/success",
+    summary="Страница успешной оплаты",
+    description="Возвращает информацию об успешной оплате. Используется как return_url для ЮKassa.",
+    responses={200: {"description": "Информация об оплате"}}
+)
 async def payment_success(request: Request, user_id: int, days: int = 30):
     return {
         "message": "✅ Оплата прошла успешно!",
