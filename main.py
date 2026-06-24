@@ -26,6 +26,7 @@ from logging_config import logger
 
 # === ИМПОРТЫ РОУТЕРОВ ===
 from routers.auth import router as auth_router
+from routers.admin import router as admin_router
 
 # === ИМПОРТЫ ИЗ UTILS ===
 from utils.db import get_db
@@ -95,6 +96,7 @@ async def log_requests(request: Request, call_next):
 
 # === ПОДКЛЮЧАЕМ РОУТЕРЫ ===
 app.include_router(auth_router)
+app.include_router(admin_router)
 
 # === НАСТРОЙКИ ===
 ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "vpn_super_secret_key_12345")

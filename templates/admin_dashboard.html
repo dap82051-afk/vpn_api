@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Админ-панель VPN</title>
+    <style>
+        body { font-family: Arial; margin: 20px; }
+        table { border-collapse: collapse; width: 100%; }
+        th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+        th { background: #f4f4f4; }
+        .btn { padding: 5px 10px; margin: 2px; background: #007bff; color: white; text-decoration: none; border-radius: 3px; }
+        .btn-danger { background: #dc3545; }
+        .btn-warning { background: #ffc107; color: black; }
+        .stats { display: flex; gap: 20px; margin-bottom: 20px; }
+        .stat-box { border: 1px solid #ddd; padding: 15px; border-radius: 5px; min-width: 120px; }
+        .stat-box h3 { margin: 0; }
+        .stat-box .number { font-size: 24px; font-weight: bold; color: #007bff; }
+    </style>
+</head>
+<body>
+    <h1>Админ-панель VPN</h1>
+    <a href="/admin/logout">Выйти</a>
+    
+    <div class="stats">
+        <div class="stat-box">
+            <h3>Всего пользователей</h3>
+            <div class="number">{{ stats.total }}</div>
+        </div>
+        <div class="stat-box">
+            <h3>Активных</h3>
+            <div class="number">{{ stats.active }}</div>
+        </div>
+        <div class="stat-box">
+            <h3>Истекло</h3>
+            <div class="number">{{ stats.expired }}</div>
+        </div>
+        <div class="stat-box">
+            <h3>Бессрочных</h3>
+            <div class="number">{{ stats.permanent }}</div>
+        </div>
+    </div>
+    
+    <h2>Список пользователей</h2>
+    <table>
+        <tr>
+            <th>ID</th>
+            <th>Имя</th>
+            <th>Email</th>
+            <th>Срок</th>
+            <th>Статус</th>
+            <th>Действия</th>
+        </tr>
+        {% for user in users %}
+        <tr>
+            <td>{{ user.id }}</td>
+            <td>{{ user.name }}</td>
+            <td>{{ user.email or '—' }}</td>
+            <td>{{ user.expires_at or 'бессрочно' }}</td>
+            <td>{{ user.status }}</td>
+            <td>
+                <a href="/admin/extend/{{ user.id }}?days=30" class="btn">+30 дней</a>
+                <a href="/admin/delete/{{ user.id }}" class="btn btn-danger">Удалить</a>
+            </td>
+        </tr>
+        {% endfor %}
+    </table>
+</body>
+</html>
