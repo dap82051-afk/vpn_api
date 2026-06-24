@@ -1404,3 +1404,32 @@ ValueError: password cannot be longer than 72 bytes, truncate manually if necess
 2026-06-24 10:33:51 - root - INFO - ← POST /auth/login → 200 (0.241s) | user_id: anonymous
 2026-06-24 10:34:41 - root - INFO - → GET /app/status/35 from 78.17.106.190 | user_id: 35
 2026-06-24 10:34:41 - root - INFO - ← GET /app/status/35 → 200 (0.003s) | user_id: 35
+2026-06-24 10:41:25 - root - INFO - → GET /cgi-bin/luci/;stok=/locale from 5.61.209.43 | user_id: anonymous
+2026-06-24 10:41:25 - root - INFO - ← GET /cgi-bin/luci/;stok=/locale → 404 (0.003s) | user_id: anonymous
+2026-06-24 10:57:23 - root - INFO - → POST /auth/register from testclient | user_id: anonymous
+2026-06-24 10:57:24 - root - INFO - ← POST /auth/register → 200 (0.289s) | user_id: anonymous
+2026-06-24 10:57:24 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 200 OK"
+2026-06-24 10:57:24 - root - INFO - → POST /auth/login from testclient | user_id: anonymous
+2026-06-24 10:57:24 - root - INFO - ✅ Успешный вход: integration@example.com (ID: 36)
+2026-06-24 10:57:24 - root - INFO - ← POST /auth/login → 200 (0.282s) | user_id: anonymous
+2026-06-24 10:57:24 - httpx - INFO - HTTP Request: POST http://testserver/auth/login "HTTP/1.1 200 OK"
+2026-06-24 10:57:24 - root - INFO - → GET /app/status/36 from testclient | user_id: 36
+2026-06-24 10:57:24 - root - INFO - ← GET /app/status/36 → 200 (0.003s) | user_id: 36
+2026-06-24 10:57:24 - httpx - INFO - HTTP Request: GET http://testserver/app/status/36 "HTTP/1.1 200 OK"
+2026-06-24 10:57:24 - root - INFO - → POST /auth/login from testclient | user_id: anonymous
+2026-06-24 10:57:24 - root - WARNING - Неудачная попытка входа для nonexistent@example.com с IP testclient
+2026-06-24 10:57:24 - root - INFO - ← POST /auth/login → 401 (0.003s) | user_id: anonymous
+2026-06-24 10:57:24 - httpx - INFO - HTTP Request: POST http://testserver/auth/login "HTTP/1.1 401 Unauthorized"
+2026-06-24 10:57:24 - root - INFO - → POST /auth/login from testclient | user_id: anonymous
+2026-06-24 10:57:24 - root - WARNING - Неудачная попытка входа для nonexistent@example.com с IP testclient
+2026-06-24 10:57:24 - root - INFO - ← POST /auth/login → 401 (0.002s) | user_id: anonymous
+2026-06-24 10:57:24 - httpx - INFO - HTTP Request: POST http://testserver/auth/login "HTTP/1.1 401 Unauthorized"
+2026-06-24 10:57:24 - root - INFO - → POST /auth/login from testclient | user_id: anonymous
+2026-06-24 10:57:24 - root - WARNING - Неудачная попытка входа для nonexistent@example.com с IP testclient
+2026-06-24 10:57:24 - root - INFO - ← POST /auth/login → 401 (0.002s) | user_id: anonymous
+2026-06-24 10:57:24 - httpx - INFO - HTTP Request: POST http://testserver/auth/login "HTTP/1.1 401 Unauthorized"
+2026-06-24 10:57:24 - root - INFO - → POST /auth/login from testclient | user_id: anonymous
+2026-06-24 10:57:24 - slowapi - WARNING - ratelimit 3 per 1 minute (testclient) exceeded at endpoint: /auth/login
+2026-06-24 10:57:24 - rate_limiter - WARNING - Rate limit exceeded: testclient на /auth/login
+2026-06-24 10:57:24 - root - INFO - ← POST /auth/login → 429 (0.002s) | user_id: anonymous
+2026-06-24 10:57:24 - httpx - INFO - HTTP Request: POST http://testserver/auth/login "HTTP/1.1 429 Too Many Requests"
