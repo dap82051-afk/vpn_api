@@ -50,7 +50,17 @@ class ResetPasswordRequest(BaseModel):
 
 # ==================== РЕГИСТРАЦИЯ И ЛОГИН ====================
 
-@router.post("/register", response_model=UserAuthResponse)
+@router.post(
+    "/register",
+    response_model=UserAuthResponse,
+    summary="Регистрация нового пользователя",
+    description="Создаёт нового пользователя с email и паролем. Пароль должен содержать минимум 8 символов, одну заглавную букву и одну цифру.",
+    responses={
+        200: {"description": "Пользователь успешно создан"},
+        400: {"description": "Email уже зарегистрирован или неверные данные"},
+        500: {"description": "Ошибка сервера"}
+    }
+)
 @limiter.limit("5/minute")
 def register(request: Request, user_data: UserAuthCreate, db: Connection = Depends(get_db)):
     cursor = db.cursor()
@@ -80,7 +90,17 @@ def register(request: Request, user_data: UserAuthCreate, db: Connection = Depen
     
     return {"id": user_id, "email": user_data.email, "full_name": user_data.full_name}
 
-@router.post("/login", response_model=Token)
+@router.post(
+    "/login",
+    response_model=Token,
+    summary="Вход в систему",
+    description="Аутентификация по email и паролю. Возвращает Access и Refresh токены.",
+    responses={
+        200: {"description": "Успешный вход", "model": Token},
+        401: {"description": "Неверный email или пароль"},
+        429: {"description": "Слишком много попыток (лимит 3/мин)"}
+    }
+)
 @limiter.limit("3/minute")
 def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Connection = Depends(get_db)):
     cursor = db.cursor()
@@ -102,7 +122,16 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db
     logger.info(f"✅ Успешный вход: {user['email']} (ID: {user['id']})")
     return {"access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"}
 
-@router.post("/refresh", response_model=Token)
+@router.post(
+    "/refresh",
+    response_model=Token,
+    summary="Обновление Access-токена",
+    description="Получение нового Access-токена с помощью Refresh-токена.",
+    responses={
+        200: {"description": "Новый Access-токен получен"},
+        401: {"description": "Неверный или истёкший Refresh-токен"}
+    }
+)
 def refresh_token(request: Request, refresh_request: RefreshRequest, db: Connection = Depends(get_db)):
     payload = decode_token(refresh_request.refresh_token)
     if payload is None:
@@ -119,7 +148,17 @@ def refresh_token(request: Request, refresh_request: RefreshRequest, db: Connect
 
 # ==================== GOOGLE OAUTH ====================
 
-@router.post("/google", response_model=Token)
+@router.post(
+    "/google",
+    response_model=Token,
+    summary="Вход через Google",
+    description="Аутентификация через Google OAuth. Принимает код авторизации и возвращает JWT-токены.",
+    responses={
+        200: {"description": "Успешный вход через Google", "model": Token},
+        400: {"description": "Ошибка обмена кода или получения данных"},
+        500: {"description": "Ошибка сервера"}
+    }
+)
 @limiter.limit("5/minute")
 async def google_auth(request: Request, google_request: GoogleAuthRequest, db: Connection = Depends(get_db)):
     async with httpx.AsyncClient() as client:
@@ -187,7 +226,17 @@ async def google_auth(request: Request, google_request: GoogleAuthRequest, db: C
 
 # ==================== VK OAUTH ====================
 
-@router.post("/vk", response_model=Token)
+@router.post(
+    "/vk",
+    response_model=Token,
+    summary="Вход через VK",
+    description="Аутентификация через VK OAuth. Принимает код авторизации и возвращает JWT-токены.",
+    responses={
+        200: {"description": "Успешный вход через VK", "model": Token},
+        400: {"description": "Ошибка обмена кода или получения данных"},
+        500: {"description": "Ошибка сервера"}
+    }
+)
 @limiter.limit("5/minute")
 async def vk_auth(request: Request, vk_request: VKAuthRequest, db: Connection = Depends(get_db)):
     async with httpx.AsyncClient() as client:
@@ -262,7 +311,15 @@ async def vk_auth(request: Request, vk_request: VKAuthRequest, db: Connection = 
 
 # ==================== СБРОС ПАРОЛЯ ====================
 
-@router.post("/request-reset")
+@router.post(
+    "/request-reset",
+    summary="Запрос на сброс пароля",
+    description="Отправляет на почту ссылку для сброса пароля. Ссылка действительна 1 час.",
+    responses={
+        200: {"description": "Ссылка отправлена (или email не найден)"},
+        429: {"description": "Слишком много запросов (лимит 3/мин)"}
+    }
+)
 @limiter.limit("3/minute")
 async def request_reset(request: Request, email: str, db: Connection = Depends(get_db)):
     cursor = db.cursor()
@@ -296,7 +353,15 @@ VPN Service
     logger.info(f"Ссылка для сброса пароля отправлена на {email}")
     return {"message": "Если этот email зарегистрирован, мы отправили ссылку для сброса пароля"}
 
-@router.post("/reset-password")
+@router.post(
+    "/reset-password",
+    summary="Сброс пароля по токену",
+    description="Устанавливает новый пароль по токену из ссылки.",
+    responses={
+        200: {"description": "Пароль успешно изменён"},
+        400: {"description": "Неверный или истёкший токен"}
+    }
+)
 @limiter.limit("3/minute")
 async def reset_password(request: Request, reset_data: ResetPasswordRequest, db: Connection = Depends(get_db)):
     cursor = db.cursor()
@@ -314,20 +379,3 @@ async def reset_password(request: Request, reset_data: ResetPasswordRequest, db:
     db.commit()
     logger.info(f"Пароль успешно сброшен для пользователя {user['id']}")
     return {"message": "Пароль успешно изменён. Теперь вы можете войти с новым паролем."}
-
-@router.get("/reset-password")
-async def reset_password_page(token: str):
-    return f"""
-    <html>
-        <head><title>Сброс пароля</title></head>
-        <body>
-            <h1>Сброс пароля</h1>
-            <p>Токен: {token}</p>
-            <form action="/auth/reset-password" method="post">
-                <input type="hidden" name="token" value="{token}">
-                <label>Новый пароль: <input type="password" name="new_password"></label>
-                <button type="submit">Сбросить пароль</button>
-            </form>
-        </body>
-    </html>
-    """
