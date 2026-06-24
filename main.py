@@ -62,19 +62,35 @@ app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 app.state.limiter = limiter
 app.add_middleware(SlowAPIMiddleware)
 
-# === MIDDLEWARE ДЛЯ ЛОГИРОВАНИЯ ЗАПРОСОВ ===
+# === MIDDLEWARE ДЛЯ ЛОГИРОВАНИЯ ЗАПРОСОВ С USER_ID ===
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
     start_time = time.time()
     client_ip = request.client.host if request.client else "unknown"
-    logger.info(f"→ {request.method} {request.url.path} from {client_ip}")
+    
+    # Пытаемся извлечь user_id из JWT-токена
+    user_id = "anonymous"
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        token = auth_header.split(" ")[1]
+        try:
+            from core.security import decode_token
+            payload = decode_token(token)
+            if payload:
+                user_id = payload.get("sub", "unknown")
+        except Exception:
+            pass  # Если токен невалидный, оставляем anonymous
+    
+    logger.info(f"→ {request.method} {request.url.path} from {client_ip} | user_id: {user_id}")
+    
     try:
         response = await call_next(request)
     except Exception as e:
-        logger.error(f"❌ Ошибка при обработке запроса: {e}", exc_info=True)
+        logger.error(f"❌ Ошибка при обработке запроса: {e} | user_id: {user_id}", exc_info=True)
         raise
+    
     duration = time.time() - start_time
-    logger.info(f"← {request.method} {request.url.path} → {response.status_code} ({duration:.3f}s)")
+    logger.info(f"← {request.method} {request.url.path} → {response.status_code} ({duration:.3f}s) | user_id: {user_id}")
     return response
 
 # === ПОДКЛЮЧАЕМ РОУТЕРЫ ===

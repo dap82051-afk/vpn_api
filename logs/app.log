@@ -1306,3 +1306,101 @@ ValueError: password cannot be longer than 72 bytes, truncate manually if necess
 2026-06-24 10:02:50 - root - INFO - → POST /auth/register from testclient
 2026-06-24 10:02:50 - root - INFO - ← POST /auth/register → 200 (0.185s)
 2026-06-24 10:02:50 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 200 OK"
+2026-06-24 10:05:01 - root - INFO - → POST /auth/register from testclient
+2026-06-24 10:05:01 - root - INFO - ← POST /auth/register → 200 (0.307s)
+2026-06-24 10:05:01 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 200 OK"
+2026-06-24 10:05:02 - root - INFO - → POST /auth/register from testclient
+2026-06-24 10:05:02 - root - INFO - ← POST /auth/register → 200 (0.320s)
+2026-06-24 10:05:02 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 200 OK"
+2026-06-24 10:05:02 - root - INFO - → POST /auth/register from testclient
+2026-06-24 10:05:02 - root - INFO - ← POST /auth/register → 400 (0.004s)
+2026-06-24 10:05:02 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 400 Bad Request"
+2026-06-24 10:05:02 - root - INFO - → POST /auth/register from testclient
+2026-06-24 10:05:02 - root - INFO - ← POST /auth/register → 200 (0.285s)
+2026-06-24 10:05:02 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 200 OK"
+2026-06-24 10:05:02 - root - INFO - → POST /auth/login from testclient
+2026-06-24 10:05:02 - root - INFO - ✅ Успешный вход: test@example.com (ID: 29)
+2026-06-24 10:05:02 - root - INFO - ← POST /auth/login → 200 (0.304s)
+2026-06-24 10:05:02 - httpx - INFO - HTTP Request: POST http://testserver/auth/login "HTTP/1.1 200 OK"
+2026-06-24 10:05:02 - root - INFO - → POST /auth/register from testclient
+2026-06-24 10:05:03 - root - INFO - ← POST /auth/register → 200 (0.303s)
+2026-06-24 10:05:03 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 200 OK"
+2026-06-24 10:05:03 - root - INFO - → POST /auth/login from testclient
+2026-06-24 10:05:03 - root - WARNING - Неудачная попытка входа для test@example.com с IP testclient
+2026-06-24 10:05:03 - root - INFO - ← POST /auth/login → 401 (0.307s)
+2026-06-24 10:05:03 - httpx - INFO - HTTP Request: POST http://testserver/auth/login "HTTP/1.1 401 Unauthorized"
+2026-06-24 10:05:03 - root - INFO - → POST /auth/login from testclient
+2026-06-24 10:05:03 - root - WARNING - Неудачная попытка входа для nonexistent@example.com с IP testclient
+2026-06-24 10:05:03 - root - INFO - ← POST /auth/login → 401 (0.002s)
+2026-06-24 10:05:03 - httpx - INFO - HTTP Request: POST http://testserver/auth/login "HTTP/1.1 401 Unauthorized"
+2026-06-24 10:05:03 - root - INFO - → POST /auth/register from testclient
+2026-06-24 10:05:03 - root - INFO - ← POST /auth/register → 422 (0.001s)
+2026-06-24 10:05:03 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 422 Unprocessable Entity"
+2026-06-24 10:06:25 - root - INFO - → POST /auth/register from testclient
+2026-06-24 10:06:26 - root - INFO - ← POST /auth/register → 200 (0.276s)
+2026-06-24 10:06:26 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 200 OK"
+2026-06-24 10:06:26 - root - INFO - → POST /auth/register from testclient
+2026-06-24 10:06:26 - root - INFO - ← POST /auth/register → 200 (0.292s)
+2026-06-24 10:06:26 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 200 OK"
+2026-06-24 10:06:26 - root - INFO - → POST /auth/register from testclient
+2026-06-24 10:06:26 - root - INFO - ← POST /auth/register → 400 (0.003s)
+2026-06-24 10:06:26 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 400 Bad Request"
+2026-06-24 10:06:26 - root - INFO - → POST /auth/register from testclient
+2026-06-24 10:06:26 - root - INFO - ← POST /auth/register → 200 (0.298s)
+2026-06-24 10:06:26 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 200 OK"
+2026-06-24 10:06:26 - root - INFO - → POST /auth/login from testclient
+2026-06-24 10:06:27 - root - INFO - ✅ Успешный вход: test@example.com (ID: 33)
+2026-06-24 10:06:27 - root - INFO - ← POST /auth/login → 200 (0.297s)
+2026-06-24 10:06:27 - httpx - INFO - HTTP Request: POST http://testserver/auth/login "HTTP/1.1 200 OK"
+2026-06-24 10:06:27 - root - INFO - → POST /auth/register from testclient
+2026-06-24 10:06:27 - root - INFO - ← POST /auth/register → 200 (0.273s)
+2026-06-24 10:06:27 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 200 OK"
+2026-06-24 10:06:27 - root - INFO - → POST /auth/login from testclient
+2026-06-24 10:06:27 - root - WARNING - Неудачная попытка входа для test@example.com с IP testclient
+2026-06-24 10:06:27 - root - INFO - ← POST /auth/login → 401 (0.311s)
+2026-06-24 10:06:27 - httpx - INFO - HTTP Request: POST http://testserver/auth/login "HTTP/1.1 401 Unauthorized"
+2026-06-24 10:06:27 - root - INFO - → POST /auth/login from testclient
+2026-06-24 10:06:27 - root - WARNING - Неудачная попытка входа для nonexistent@example.com с IP testclient
+2026-06-24 10:06:27 - root - INFO - ← POST /auth/login → 401 (0.002s)
+2026-06-24 10:06:27 - httpx - INFO - HTTP Request: POST http://testserver/auth/login "HTTP/1.1 401 Unauthorized"
+2026-06-24 10:06:27 - root - INFO - → POST /auth/register from testclient
+2026-06-24 10:06:27 - root - INFO - ← POST /auth/register → 422 (0.001s)
+2026-06-24 10:06:27 - httpx - INFO - HTTP Request: POST http://testserver/auth/register "HTTP/1.1 422 Unprocessable Entity"
+2026-06-24 10:08:16 - root - INFO - → GET / from 47.250.175.135
+2026-06-24 10:08:16 - root - INFO - ← GET / → 200 (0.004s)
+2026-06-24 10:08:21 - root - INFO - → GET / from 47.250.175.135
+2026-06-24 10:08:21 - root - INFO - ← GET / → 200 (0.001s)
+2026-06-24 10:19:55 - root - INFO - → GET /app/status/17 from 78.17.106.190 | user_id: anonymous
+2026-06-24 10:19:55 - root - INFO - ← GET /app/status/17 → 401 (0.011s) | user_id: anonymous
+2026-06-24 10:20:25 - root - INFO - → POST /auth/login from 78.17.106.190 | user_id: anonymous
+2026-06-24 10:20:25 - root - WARNING - Неудачная попытка входа для test@example.com с IP 78.17.106.190
+2026-06-24 10:20:25 - root - INFO - ← POST /auth/login → 401 (0.004s) | user_id: anonymous
+2026-06-24 10:20:28 - root - INFO - → POST /auth/login from 78.17.106.190 | user_id: anonymous
+2026-06-24 10:20:28 - root - WARNING - Неудачная попытка входа для test@example.com с IP 78.17.106.190
+2026-06-24 10:20:28 - root - INFO - ← POST /auth/login → 401 (0.003s) | user_id: anonymous
+2026-06-24 10:20:31 - root - INFO - → POST /auth/login from 78.17.106.190 | user_id: anonymous
+2026-06-24 10:20:31 - root - WARNING - Неудачная попытка входа для test@example.com с IP 78.17.106.190
+2026-06-24 10:20:31 - root - INFO - ← POST /auth/login → 401 (0.003s) | user_id: anonymous
+2026-06-24 10:20:40 - root - INFO - → POST /auth/login from 78.17.106.190 | user_id: anonymous
+2026-06-24 10:20:40 - slowapi - WARNING - ratelimit 3 per 1 minute (78.17.106.190) exceeded at endpoint: /auth/login
+2026-06-24 10:20:40 - rate_limiter - WARNING - Rate limit exceeded: 78.17.106.190 на /auth/login
+2026-06-24 10:20:40 - root - INFO - ← POST /auth/login → 429 (0.003s) | user_id: anonymous
+2026-06-24 10:20:43 - root - INFO - → POST /auth/login from 78.17.106.190 | user_id: anonymous
+2026-06-24 10:20:43 - slowapi - WARNING - ratelimit 3 per 1 minute (78.17.106.190) exceeded at endpoint: /auth/login
+2026-06-24 10:20:43 - rate_limiter - WARNING - Rate limit exceeded: 78.17.106.190 на /auth/login
+2026-06-24 10:20:43 - root - INFO - ← POST /auth/login → 429 (0.003s) | user_id: anonymous
+2026-06-24 10:27:17 - root - INFO - → POST /auth/login from 78.17.106.190 | user_id: anonymous
+2026-06-24 10:27:17 - root - WARNING - Неудачная попытка входа для test@example.com с IP 78.17.106.190
+2026-06-24 10:27:17 - root - INFO - ← POST /auth/login → 401 (0.003s) | user_id: anonymous
+2026-06-24 10:30:24 - root - INFO - → POST /auth/register from 78.17.106.190 | user_id: anonymous
+2026-06-24 10:30:24 - root - INFO - ← POST /auth/register → 200 (0.273s) | user_id: anonymous
+2026-06-24 10:30:33 - root - INFO - → POST /auth/login from 78.17.106.190 | user_id: anonymous
+2026-06-24 10:30:34 - root - INFO - ✅ Успешный вход: test@example.com (ID: 35)
+2026-06-24 10:30:34 - root - INFO - ← POST /auth/login → 200 (0.245s) | user_id: anonymous
+2026-06-24 10:32:46 - root - INFO - → GET /app/status/17 from 78.17.106.190 | user_id: anonymous
+2026-06-24 10:32:46 - root - INFO - ← GET /app/status/17 → 401 (0.001s) | user_id: anonymous
+2026-06-24 10:33:50 - root - INFO - → POST /auth/login from 78.17.106.190 | user_id: anonymous
+2026-06-24 10:33:51 - root - INFO - ✅ Успешный вход: test@example.com (ID: 35)
+2026-06-24 10:33:51 - root - INFO - ← POST /auth/login → 200 (0.241s) | user_id: anonymous
+2026-06-24 10:34:41 - root - INFO - → GET /app/status/35 from 78.17.106.190 | user_id: 35
+2026-06-24 10:34:41 - root - INFO - ← GET /app/status/35 → 200 (0.003s) | user_id: 35

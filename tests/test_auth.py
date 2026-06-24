@@ -102,7 +102,7 @@ def test_register_short_password():
         "password": "123",
         "full_name": "Test User"
     })
-    assert response.status_code == 400
+    assert response.status_code == 422  # FastAPI возвращает 422 при ошибке валидации
     data = response.json()
     assert "detail" in data
     # Проверяем, что ошибка связана с длиной пароля
