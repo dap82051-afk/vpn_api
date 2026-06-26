@@ -1,0 +1,24 @@
+name: Deploy to VPS
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to VPS via SSH
+        uses: appleboy/ssh-action@v1.0.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USERNAME }}
+          key: ${{ secrets.SSH_KEY }}
+          port: ${{ secrets.SSH_PORT }}
+          script: |
+            cd /root/vpn_api
+            git pull origin main
+            source venv/bin/activate
+            pip install -r requirements.txt
+            screen -X -S vpn_api quit || true
+            screen -S vpn_api -dm bash -c 'cd /root/vpn_api && source venv/bin/activate && uvicorn main:app --host 0.0.0.0 --port 8443 --ssl-keyfile=/etc/letsencrypt/live/vpn4friends.duckdns.org/privkey.pem --ssl-certfile=/etc/letsencrypt/live/vpn4friends.duckdns.org/fullchain.pem'

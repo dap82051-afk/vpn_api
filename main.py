@@ -1,6 +1,7 @@
 from fastapi import FastAPI, HTTPException, Header, Request, Depends, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, EmailStr, ConfigDict, field_validator, model_validator
 from typing import Annotated, Optional
 import sqlite3
@@ -48,6 +49,21 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc",
 )
+
+# === БЕЗОПАСНОСТЬ ===
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=["vpn4friends.duckdns.org", "localhost", "127.0.0.1"]
+)
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return response
 
 # === CORS ===
 app.add_middleware(
@@ -107,7 +123,7 @@ XRAY_CONFIG_PATH = "/usr/local/etc/xray/config.json"
 SECRET_KEY = os.getenv("JWT_SECRET_KEY", "vpn_super_secret_jwt_key_change_in_production_2026")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
-REFRESH_TOKEN_EXPIRE_DAYS = 7
+REFRESH_TOKEN_EXPIRE_DAYS = 1  # 1 день вместо 7
 
 # === НАСТРОЙКИ ЮKASSA ===
 SHOP_ID = "1390170"
